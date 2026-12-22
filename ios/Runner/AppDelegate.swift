@@ -68,7 +68,9 @@ import ActivityKit
     let active = (args["activeCount"] as? NSNumber)?.intValue ?? 1
     let finished = args["finished"] as? Bool ?? false
 
-    guard #available(iOS 16.1, *) else { result(nil); return }
+    // ActivityContent / update / request(content:) / end are iOS 16.2+;
+    // deployment target stays 16.1, Live Activity simply no-ops on 16.1.
+    guard #available(iOS 16.2, *) else { result(nil); return }
     let state = DownloadAttributes.ContentState(
       title: title, progress: progress, activeCount: active, finished: finished)
 
