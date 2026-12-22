@@ -1,0 +1,31 @@
+name: igdl
+description: IGDL - anonymous public Instagram downloader with NOIR/VXTUBE glass design.
+publish_to: "none"
+version: 1.0.0+1
+
+environment:
+  sdk: ">=3.9.0 <4.0.0"
+  flutter: ">=3.35.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+  cupertino_icons: ^1.0.8
+  cupertino_ui: ^0.0.1
+  material_ui: ^0.0.1
+  http: ^1.2.2
+  path_provider: ^2.1.5
+  shared_preferences: ^2.3.3
+  gal: ^2.3.0
+  share_plus: ^10.1.4
+  video_player: ^2.9.2
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^5.0.0
+
+flutter:
+  uses-material-design: true
+  assets:
+    - assets/icon/igdl_icon.png
