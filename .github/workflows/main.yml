@@ -1,0 +1,141 @@
+name: Build IGDL
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: write
+
+jobs:
+  build-ios:
+    name: iOS IPA (unsigned)
+    runs-on: macos-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.47.7"
+          channel: stable
+          architecture: arm64
+          cache: true
+          cache-key: flutter-3.47.7-arm64
+          pub-cache: true
+
+      - name: Generate icons
+        run: |
+          python3 -m pip install --quiet --break-system-packages pillow || python3 -m pip install --quiet pillow
+          python3 scripts/generate_icons.py
+
+      - name: Get Dependencies
+        run: flutter pub get
+
+      - name: Align iOS Deployment Target
+        run: |
+          sed -i '' 's/IPHONEOS_DEPLOYMENT_TARGET = 1[0-5]\.[0-9];/IPHONEOS_DEPLOYMENT_TARGET = 16.1;/g' ios/Runner.xcodeproj/project.pbxproj
+          grep IPHONEOS_DEPLOYMENT_TARGET ios/Runner.xcodeproj/project.pbxproj
+
+      - name: Install CocoaPods
+        working-directory: ios
+        run: pod install --repo-update
+
+      - name: Analyze
+        run: flutter analyze --no-fatal-infos
+
+      - name: Test
+        run: flutter test
+
+      - name: Build iOS
+        run: flutter build ios --release --no-codesign
+
+      - name: Package IPA
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -d build/ios/iphoneos/Runner.app
+          rm -rf Payload
+          rm -f IGDL.ipa
+          mkdir -p Payload
+          cp -R build/ios/iphoneos/Runner.app Payload/Runner.app
+          /usr/bin/zip -qry IGDL.ipa Payload
+          test -s IGDL.ipa
+          ls -lh IGDL.ipa
+
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: IGDL-IPA
+          path: IGDL.ipa
+          if-no-files-found: error
+
+      - name: Publish IPA to release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "build-${{ github.run_number }}" --title "IGDL build ${{ github.run_number }}" --notes "Unsigned IPA + APK" || true
+          gh release upload "build-${{ github.run_number }}" IGDL.ipa --clobber
+
+  build-android:
+    name: Android APK
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.47.7"
+          channel: stable
+          cache: true
+          pub-cache: true
+
+      - name: Restore Gradle wrapper
+        run: |
+          flutter create --platforms=android --project-name igdl --org com.igdl /tmp/gen
+          cp -R /tmp/gen/android/gradle android/
+          cp /tmp/gen/android/gradlew /tmp/gen/android/gradlew.bat android/
+          chmod +x android/gradlew
+
+      - name: Generate icons
+        run: |
+          python3 -m pip install --quiet --break-system-packages pillow || python3 -m pip install --quiet pillow
+          python3 scripts/generate_icons.py
+
+      - name: Get Dependencies
+        run: flutter pub get
+
+      - name: Analyze
+        run: flutter analyze --no-fatal-infos
+
+      - name: Test
+        run: flutter test
+
+      - name: Build APK
+        run: flutter build apk --release
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: IGDL-APK
+          path: build/app/outputs/flutter-apk/app-release.apk
+          if-no-files-found: error
+
+      - name: Publish APK to release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp build/app/outputs/flutter-apk/app-release.apk IGDL.apk
+          gh release create "build-${{ github.run_number }}" --title "IGDL build ${{ github.run_number }}" --notes "Unsigned IPA + APK" || true
+          gh release upload "build-${{ github.run_number }}" IGDL.apk --clobber
