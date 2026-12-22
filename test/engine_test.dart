@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:igdl/extract.dart';
 import 'package:igdl/models.dart';
+import 'package:igdl/profile.dart';
 import 'package:igdl/surfaces.dart';
 
 void main() {
@@ -118,6 +119,16 @@ void main() {
     expect(
       engine.jwtMediaUrl('header.$payload.sig'),
       'https://scontent.cdninstagram.com/pic.jpg?stp=dst-jpg',
+    );
+  });
+
+  test('profile picture full size', () {
+    final engine = Engine();
+    expect(
+      engine.fullSizePic(
+        'https://scontent.cdninstagram.com/v/t51.2885-19/s320x320/pic.jpg?stp=dst-jpg_s320x320',
+      ),
+      'https://scontent.cdninstagram.com/v/t51.2885-19/pic.jpg?stp=dst-jpg',
     );
   });
 

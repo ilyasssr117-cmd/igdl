@@ -1,4 +1,5 @@
-/// Settings tab: saving, downloads, appearance, storage, about.
+/// Settings, kept short: Photos saving (off by default), look,
+/// storage. Nothing else.
 library;
 
 import 'package:cupertino_ui/cupertino_ui.dart' show CupertinoIcons;
@@ -17,24 +18,31 @@ class SettingsPage extends StatefulWidget {
 }
 
 class _SettingsPageState extends State<SettingsPage> {
+  int _files = 0;
+  int _bytes = 0;
+
   Settings get _s => Store.instance.settings;
-  int _libraryBytes = 0;
-  int _libraryCount = 0;
 
   @override
   void initState() {
     super.initState();
-    _measure();
+    _refresh();
+    AppState.libraryVersion.addListener(_refresh);
   }
 
-  Future<void> _measure() async {
+  @override
+  void dispose() {
+    AppState.libraryVersion.removeListener(_refresh);
+    super.dispose();
+  }
+
+  Future<void> _refresh() async {
     final files = await scanLibrary();
-    if (mounted) {
-      setState(() {
-        _libraryCount = files.length;
-        _libraryBytes = files.fold(0, (a, f) => a + f.size);
-      });
-    }
+    if (!mounted) return;
+    setState(() {
+      _files = files.length;
+      _bytes = files.fold(0, (sum, f) => sum + f.size);
+    });
   }
 
   Future<void> _save() async {
@@ -43,135 +51,53 @@ class _SettingsPageState extends State<SettingsPage> {
     if (mounted) setState(() {});
   }
 
-  Future<void> _editAlbum() async {
-    final controller = TextEditingController(text: _s.album);
-    final value = await showDialog<String>(
+  Future<void> _deleteAll() async {
+    final ok = await showDialog<bool>(
       context: context,
-      builder: (context) => AlertDialog(
+      builder: (dialogContext) => AlertDialog(
         backgroundColor: N.surface,
-        title: Text('Photos album', style: TextStyle(color: N.text)),
-        content: TextField(
-          controller: controller,
-          autocorrect: false,
-          style: TextStyle(color: N.text),
-          decoration: InputDecoration(
-            hintText: 'Album name (empty = none)',
-            hintStyle: TextStyle(color: N.sub),
-          ),
-        ),
+        title: Text('Delete all downloads?', style: N.head),
         actions: [
           TextButton(
-            onPressed: () => Navigator.pop(context),
+            onPressed: () => Navigator.of(dialogContext).pop(false),
             child: Text('Cancel', style: TextStyle(color: N.sub)),
           ),
           TextButton(
-            onPressed: () => Navigator.pop(context, controller.text.trim()),
-            child: const Text('Save', style: TextStyle(color: N.red)),
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: const Text('Delete', style: TextStyle(color: N.red)),
           ),
         ],
       ),
     );
-    if (value != null) {
-      _s.album = value;
-      await _save();
-    }
-  }
-
-  Future<void> _pickNumber({
-    required String title,
-    required List<int> values,
-    required int current,
-    required String Function(int) labelOf,
-    required ValueChanged<int> onPick,
-  }) async {
-    await showModalBottomSheet<void>(
-      context: context,
-      backgroundColor: N.surface,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-      ),
-      builder: (context) => SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(20, 14, 20, 20),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Center(
-                child: Container(
-                  width: 38,
-                  height: 5,
-                  decoration: BoxDecoration(
-                    color: N.surface2,
-                    borderRadius: BorderRadius.circular(3),
-                  ),
-                ),
-              ),
-              const SizedBox(height: 16),
-              Text(title, style: N.head),
-              const SizedBox(height: 12),
-              for (final value in values)
-                Pressable(
-                  onTap: () {
-                    onPick(value);
-                    Navigator.pop(context);
-                  },
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 11),
-                    child: Row(
-                      children: [
-                        Expanded(child: Text(labelOf(value), style: N.label)),
-                        if (value == current)
-                          const Icon(
-                            CupertinoIcons.checkmark,
-                            size: 17,
-                            color: N.red,
-                          ),
-                      ],
-                    ),
-                  ),
-                ),
-            ],
-          ),
-        ),
-      ),
-    );
-    await _save();
-  }
-
-  Future<void> _clearLibrary() async {
-    final confirm = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        backgroundColor: N.surface,
-        title: Text('Delete all downloads?', style: TextStyle(color: N.text)),
-        content: Text(
-          '$_libraryCount files (${fmtBytes(_libraryBytes)}) will be '
-          'removed from the app. Copies in Photos stay.',
-          style: N.body,
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context, false),
-            child: Text('Cancel', style: TextStyle(color: N.sub)),
-          ),
-          TextButton(
-            onPressed: () => Navigator.pop(context, true),
-            child: const Text('Delete all', style: TextStyle(color: N.red)),
-          ),
-        ],
-      ),
-    );
-    if (confirm != true) return;
+    if (ok != true) return;
     final root = await libraryRoot();
-    await for (final entity in root.list()) {
-      try {
-        await entity.delete(recursive: true);
-      } catch (_) {}
+    if (await root.exists()) {
+      await for (final entry in root.list()) {
+        await entry.delete(recursive: true);
+      }
     }
     AppState.libraryChanged();
-    await _measure();
-    if (mounted) toast(context, 'Library cleared', aboveDock: true);
+    await _refresh();
+    if (mounted) toast(context, 'Deleted', aboveDock: true);
+  }
+
+  Widget _toggle(
+    IconData icon,
+    String label,
+    bool value,
+    ValueChanged<bool> onChanged, {
+    bool divider = true,
+  }) {
+    return GroupRow(
+      icon: icon,
+      label: label,
+      divider: divider,
+      trailing: Switch(
+        value: value,
+        activeTrackColor: N.redDark,
+        onChanged: onChanged,
+      ),
+    );
   }
 
   @override
@@ -183,158 +109,56 @@ class _SettingsPageState extends State<SettingsPage> {
         margin,
         context.safe.top + 18,
         margin,
-        context.dockInset,
+        N.dockBar + 40,
       ),
       children: [
-        const SectionHead('Settings', 'IGDL'),
-        const SizedBox(height: 20),
-        Text('SAVING', style: N.overline),
-        const SizedBox(height: 8),
+        Text('Settings', style: N.largeTitle),
+        const SizedBox(height: 22),
         GroupCard(
           children: [
-            GroupRow(
-              icon: CupertinoIcons.photo_on_rectangle,
-              label: 'Save to Photos',
-              detail: 'Every download also goes to your gallery',
-              trailing: Switch(
-                value: _s.saveToPhotos,
-                onChanged: (v) {
-                  _s.saveToPhotos = v;
-                  _save();
-                },
-              ),
-            ),
-            GroupRow(
-              icon: CupertinoIcons.collections,
-              label: 'Photos album',
-              detail: _s.album.isEmpty ? 'No album' : _s.album,
-              onTap: _editAlbum,
-            ),
-            GroupRow(
-              icon: CupertinoIcons.checkmark_shield,
-              label: 'Skip existing files',
-              detail: 'Do not re-download what is already saved',
+            _toggle(
+              CupertinoIcons.photo_on_rectangle,
+              'Also save to Photos',
+              _s.saveToPhotos,
+              (v) {
+                _s.saveToPhotos = v;
+                _save();
+              },
               divider: false,
-              trailing: Switch(
-                value: _s.skipExisting,
-                onChanged: (v) {
-                  _s.skipExisting = v;
-                  _save();
-                },
-              ),
             ),
           ],
         ),
-        const SizedBox(height: 22),
-        Text('DOWNLOADS', style: N.overline),
-        const SizedBox(height: 8),
+        const SizedBox(height: 14),
         GroupCard(
           children: [
-            GroupRow(
-              icon: CupertinoIcons.arrow_down_circle,
-              label: 'Parallel downloads',
-              detail: '${_s.parallel} at a time',
-              onTap: () => _pickNumber(
-                title: 'Parallel downloads',
-                values: [1, 2, 3, 4, 6],
-                current: _s.parallel,
-                labelOf: (v) => '$v at a time',
-                onPick: (v) => _s.parallel = v,
-              ),
-            ),
-            GroupRow(
-              icon: CupertinoIcons.square_stack_3d_down_right,
-              label: 'Bulk limit',
-              detail: _s.bulkLimit == 0
-                  ? 'All posts'
-                  : 'First ${_s.bulkLimit} posts',
-              divider: false,
-              onTap: () => _pickNumber(
-                title: 'Bulk limit',
-                values: [0, 12, 24, 50, 100, 200],
-                current: _s.bulkLimit,
-                labelOf: (v) => v == 0 ? 'All posts' : 'First $v posts',
-                onPick: (v) => _s.bulkLimit = v,
-              ),
-            ),
+            _toggle(CupertinoIcons.moon_fill, 'Dark', _s.dark, (v) {
+              _s.dark = v;
+              N.dark = v;
+              _save();
+            }),
+            _toggle(CupertinoIcons.sparkles, 'Glass', _s.glass, (v) {
+              _s.glass = v;
+              N.glassEnabled = v;
+              _save();
+            }, divider: false),
           ],
         ),
-        const SizedBox(height: 22),
-        Text('APPEARANCE', style: N.overline),
-        const SizedBox(height: 8),
+        const SizedBox(height: 14),
         GroupCard(
           children: [
             GroupRow(
-              icon: CupertinoIcons.moon_fill,
-              label: 'Dark theme',
-              detail: 'Matte black, like NOIR/VXTUBE',
-              trailing: Switch(
-                value: _s.dark,
-                onChanged: (v) {
-                  _s.dark = v;
-                  _save();
-                },
-              ),
+              icon: CupertinoIcons.folder_fill,
+              label: 'Downloads',
+              detail: '$_files · ${fmtBytes(_bytes)}',
             ),
             GroupRow(
-              icon: CupertinoIcons.sparkles,
-              label: 'Liquid Glass',
-              detail: 'Blurred dock, bars and toasts',
-              divider: false,
-              trailing: Switch(
-                value: _s.glass,
-                onChanged: (v) {
-                  _s.glass = v;
-                  _save();
-                },
-              ),
-            ),
-          ],
-        ),
-        const SizedBox(height: 22),
-        Text('STORAGE', style: N.overline),
-        const SizedBox(height: 8),
-        GroupCard(
-          children: [
-            GroupRow(
-              icon: CupertinoIcons.folder,
-              label: 'Library',
-              detail: '$_libraryCount files · ${fmtBytes(_libraryBytes)}',
-            ),
-            GroupRow(
-              icon: CupertinoIcons.trash,
-              label: 'Delete all downloads',
+              icon: CupertinoIcons.trash_fill,
+              label: 'Delete all',
               danger: true,
               divider: false,
-              onTap: _libraryCount == 0 ? null : _clearLibrary,
+              onTap: _files == 0 ? null : _deleteAll,
             ),
           ],
-        ),
-        const SizedBox(height: 22),
-        Text('ABOUT', style: N.overline),
-        const SizedBox(height: 8),
-        GroupCard(
-          children: [
-            GroupRow(
-              icon: CupertinoIcons.info_circle,
-              label: 'IGDL 1.0.0',
-              detail: 'Anonymous public Instagram downloader',
-            ),
-            GroupRow(
-              icon: CupertinoIcons.lock_shield,
-              label: 'Public only',
-              detail:
-                  'Private, gated and login-walled content is never bypassed',
-              divider: false,
-            ),
-          ],
-        ),
-        const SizedBox(height: 18),
-        Text(
-          'Surfaces race in parallel — Polaris page, GraphQL, embed, '
-          'media API and resolver fallbacks. og:image is a last resort '
-          'only, never proof a carousel is complete.',
-          style: N.caption,
         ),
       ],
     );

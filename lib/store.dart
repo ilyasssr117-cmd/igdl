@@ -10,7 +10,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 class Settings {
   Settings({
-    this.saveToPhotos = true,
+    this.saveToPhotos = false,
     this.album = 'IGDL',
     this.parallel = 3,
     this.bulkLimit = 0,
@@ -44,7 +44,14 @@ class Store {
   Future<void> init() async {
     _prefs = await SharedPreferences.getInstance();
     final p = _prefs!;
-    settings.saveToPhotos = p.getBool('saveToPhotos') ?? true;
+    settings.saveToPhotos = p.getBool('saveToPhotos') ?? false;
+    // Simple-UI update: downloads stay in the app unless the user
+    // turns Photos saving on again themselves.
+    if (p.getBool('simpleUiV2') != true) {
+      settings.saveToPhotos = false;
+      await p.setBool('saveToPhotos', false);
+      await p.setBool('simpleUiV2', true);
+    }
     settings.album = p.getString('album') ?? 'IGDL';
     settings.parallel = p.getInt('parallel') ?? 3;
     settings.bulkLimit = p.getInt('bulkLimit') ?? 0;

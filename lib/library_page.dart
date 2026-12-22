@@ -114,12 +114,8 @@ class _LibraryPageState extends State<LibraryPage> {
       builder: (context) => AlertDialog(
         backgroundColor: N.surface,
         title: Text(
-          'Delete ${chosen.length} file(s)?',
+          'Delete ${chosen.length}?',
           style: TextStyle(color: N.text),
-        ),
-        content: Text(
-          'They stay in Photos if you saved them there.',
-          style: N.body,
         ),
         actions: [
           TextButton(
@@ -146,9 +142,120 @@ class _LibraryPageState extends State<LibraryPage> {
       });
       await _reload();
       if (mounted) {
-        toast(context, 'Deleted ${chosen.length} file(s)', aboveDock: true);
+        toast(context, 'Deleted', aboveDock: true);
       }
     }
+  }
+
+  /// Account picker as a sheet: stays usable with many accounts,
+  /// unlike a long horizontal row of chips.
+  Future<void> _pickFolder() async {
+    final counts = <String, int>{};
+    for (final f in _files) {
+      if (f.folder.isNotEmpty) {
+        counts[f.folder] = (counts[f.folder] ?? 0) + 1;
+      }
+    }
+    final folders = _folders;
+    final picked = await showModalBottomSheet<String>(
+      context: context,
+      backgroundColor: N.surface,
+      isScrollControlled: true,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (sheetContext) {
+        var query = '';
+        return StatefulBuilder(
+          builder: (context, setSheetState) {
+            final shown = folders
+                .where(
+                  (f) =>
+                      query.isEmpty ||
+                      f.toLowerCase().contains(query.toLowerCase()),
+                )
+                .toList();
+            return SafeArea(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Text('Account', style: N.head),
+                    if (folders.length > 8) ...[
+                      const SizedBox(height: 12),
+                      Container(
+                        decoration: BoxDecoration(
+                          color: N.fill,
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        padding: const EdgeInsets.symmetric(horizontal: 14),
+                        child: TextField(
+                          style: TextStyle(color: N.text),
+                          decoration: InputDecoration(
+                            border: InputBorder.none,
+                            hintText: 'Search',
+                            hintStyle: TextStyle(color: N.sub),
+                          ),
+                          autocorrect: false,
+                          onChanged: (v) =>
+                              setSheetState(() => query = v.trim()),
+                        ),
+                      ),
+                    ],
+                    const SizedBox(height: 8),
+                    Flexible(
+                      child: ListView.builder(
+                        shrinkWrap: true,
+                        itemCount: shown.length,
+                        itemBuilder: (_, i) {
+                          final folder = shown[i];
+                          final active = folder == _folder;
+                          return Pressable(
+                            onTap: () => Navigator.of(sheetContext).pop(folder),
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(vertical: 12),
+                              child: Row(
+                                children: [
+                                  Expanded(
+                                    child: Text(
+                                      folder == 'All'
+                                          ? 'All accounts'
+                                          : '@$folder',
+                                      style: N.label,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                  ),
+                                  Text(
+                                    folder == 'All'
+                                        ? '${_files.length}'
+                                        : '${counts[folder] ?? 0}',
+                                    style: N.caption,
+                                  ),
+                                  const SizedBox(width: 10),
+                                  Icon(
+                                    CupertinoIcons.checkmark,
+                                    size: 17,
+                                    color: active ? N.red : Colors.transparent,
+                                  ),
+                                ],
+                              ),
+                            ),
+                          );
+                        },
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            );
+          },
+        );
+      },
+    );
+    if (picked != null && mounted) setState(() => _folder = picked);
   }
 
   @override
@@ -190,10 +297,7 @@ class _LibraryPageState extends State<LibraryPage> {
             ],
           ),
           const SizedBox(height: 6),
-          Text(
-            '${_files.length} files · ${fmtBytes(_totalBytes)} in app',
-            style: N.body,
-          ),
+          Text('${_files.length} · ${fmtBytes(_totalBytes)}', style: N.body),
           const SizedBox(height: 16),
           Segments<_Filter>(
             values: _Filter.values,
@@ -207,35 +311,36 @@ class _LibraryPageState extends State<LibraryPage> {
           ),
           if (_folders.length > 2) ...[
             const SizedBox(height: 12),
-            SizedBox(
-              height: 34,
-              child: ListView.separated(
-                scrollDirection: Axis.horizontal,
-                itemCount: _folders.length,
-                separatorBuilder: (_, _) => const SizedBox(width: 8),
-                itemBuilder: (context, i) {
-                  final folder = _folders[i];
-                  final active = folder == _folder;
-                  return Pressable(
-                    onTap: () => setState(() => _folder = folder),
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 14),
-                      alignment: Alignment.center,
-                      decoration: BoxDecoration(
-                        color: active ? N.redDark : N.fill,
-                        borderRadius: BorderRadius.circular(Radii.pill),
-                      ),
+            Pressable(
+              onTap: _pickFolder,
+              child: Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 16,
+                  vertical: 13,
+                ),
+                decoration: BoxDecoration(
+                  color: N.fill,
+                  borderRadius: BorderRadius.circular(Radii.card),
+                ),
+                child: Row(
+                  children: [
+                    Icon(CupertinoIcons.person_fill, size: 17, color: N.sub),
+                    const SizedBox(width: 10),
+                    Expanded(
                       child: Text(
-                        folder == 'All' ? 'All' : '@$folder',
-                        style: TextStyle(
-                          fontSize: 13.5,
-                          fontWeight: FontWeight.w600,
-                          color: active ? Colors.white : N.sub,
-                        ),
+                        _folder == 'All' ? 'All accounts' : '@$_folder',
+                        style: N.label,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
                       ),
                     ),
-                  );
-                },
+                    Icon(
+                      CupertinoIcons.chevron_up_chevron_down,
+                      size: 15,
+                      color: N.sub,
+                    ),
+                  ],
+                ),
               ),
             ),
           ],
@@ -265,8 +370,7 @@ class _LibraryPageState extends State<LibraryPage> {
             const EmptyState(
               icon: CupertinoIcons.collections,
               title: 'Nothing here yet',
-              body:
-                  'Download a post, reel or profile and it will live here — and in Photos, if you keep that on.',
+              body: 'Your downloads will show here.',
             )
           else
             GridView.builder(

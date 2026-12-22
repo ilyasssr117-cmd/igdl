@@ -99,6 +99,17 @@ extension ProfileEngine on Engine {
     return candidates.first.$3;
   }
 
+  /// Instagram CDN profile URLs carry a size crop (s320x320,
+  /// stp=dst-jpg_s320x320). Removing it returns the full-size
+  /// original instead of the small thumbnail.
+  String fullSizePic(String url) {
+    if (url.isEmpty) return url;
+    var out = url.replaceAll(RegExp(r'/s\d+x\d+/'), '/');
+    out = out.replaceAll(RegExp(r'_s\d+x\d+'), '');
+    out = out.replaceAll(RegExp(r'/c[\d.]+/'), '/');
+    return out;
+  }
+
   ProfileInfo _toProfile(Map user, String username) {
     final hd = user['hd_profile_pic_url_info'];
     int countOf(String edgeKey, String flatKey) {
@@ -110,9 +121,10 @@ extension ProfileEngine on Engine {
     return ProfileInfo(
       username: username,
       fullName: '${user['full_name'] ?? ''}',
-      picUrl: '${user['profile_pic_url'] ?? ''}',
-      picUrlHd:
-          '${(hd is Map ? hd['url'] : null) ?? user['profile_pic_url_hd'] ?? ''}',
+      picUrl: fullSizePic('${user['profile_pic_url'] ?? ''}'),
+      picUrlHd: fullSizePic(
+        '${(hd is Map ? hd['url'] : null) ?? user['profile_pic_url_hd'] ?? ''}',
+      ),
       posts: countOf('edge_owner_to_timeline_media', 'media_count'),
       followers: countOf('edge_followed_by', 'follower_count'),
       following: countOf('edge_follow', 'following_count'),
@@ -237,9 +249,7 @@ extension ProfileEngine on Engine {
     }
 
     if (info == null) {
-      throw IgdlException(
-        'No anonymous profile data for @$username. ${errors.join('; ')}',
-      );
+      throw IgdlException('Could not open @$username.');
     }
 
     var posts = _edgesToPosts(timeline);
@@ -466,7 +476,7 @@ extension ProfileEngine on Engine {
       if (m != null) {
         return MediaItem(
           kind: MediaKind.picture,
-          url: unescapeHtml(m.group(1)!),
+          url: fullSizePic(unescapeHtml(m.group(1)!)),
           username: username,
           route: 'profile_page',
         );
