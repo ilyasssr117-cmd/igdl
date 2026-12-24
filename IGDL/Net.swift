@@ -40,6 +40,8 @@ final class Router {
     private var cooldownUntil: [String: Date] = [:]
     private var stats: [String: (ok: Int, fail: Int)] = [:]
     private(set) var lastUrl: String = ""
+    /// Identity the anonymous jar/cooldowns belong to; reset on switch.
+    private var identityId: String? = AccountStore.shared.activeId
 
     init(timeout: TimeInterval = 15) {
         let config = URLSessionConfiguration.ephemeral
@@ -52,8 +54,23 @@ final class Router {
     }
 
     var csrf: String? {
+        if let account = AccountStore.shared.activeCookies()["csrftoken"] {
+            return account
+        }
         lock.lock(); defer { lock.unlock() }
         return cookies["csrftoken"]
+    }
+
+    /// Last HTTP status seen, for honest error messages.
+    private(set) var lastStatus: Int = 0
+
+    /// Drop the anonymous jar + cooldowns (stale/poisoned cookies
+    /// are the usual cause of "Could not open" on every profile).
+    func resetAnonymous() {
+        lock.lock()
+        cookies = [:]
+        cooldownUntil = [:]
+        lock.unlock()
     }
 
     func cooling(_ route: String) -> Bool {
@@ -123,8 +140,20 @@ final class Router {
             let first = part.split(separator: ";").first.map(String.init) ?? ""
             let trimmed = first.trimmingCharacters(in: .whitespaces)
             if let eq = trimmed.firstIndex(of: "="), eq > trimmed.startIndex {
-                cookies[String(trimmed[..<eq])] =
-                    String(trimmed[trimmed.index(after: eq)...])
+                let name = String(trimmed[..<eq])
+                let value = String(trimmed[trimmed.index(after: eq)...])
+                // Never let a logged-in response poison the
+                // anonymous jar: a stale sessionid here makes
+                // every later anonymous request fail as an
+                // invalid session ("Could not open @...").
+                if ["sessionid", "ds_user_id", "rur"].contains(name) {
+                    continue
+                }
+                if value.isEmpty {
+                    cookies.removeValue(forKey: name)
+                } else {
+                    cookies[name] = value
+                }
             }
         }
     }
@@ -147,9 +176,18 @@ final class Router {
         var allHeaders = headers(kind: kind, referer: referer)
         allHeaders.merge(extraHeaders) { _, new in new }
         if let host = url.host, hostIs(host, "instagram.com") {
+            // Optional saved account: its session cookies win over
+            // the anonymous jar. Anonymous stays the default.
+            let account = AccountStore.shared.activeCookies()
             lock.lock()
-            let jar = cookies
+            if identityId != AccountStore.shared.activeId {
+                identityId = AccountStore.shared.activeId
+                cookies = [:]
+                cooldownUntil = [:]
+            }
+            var jar = cookies
             lock.unlock()
+            jar.merge(account) { _, new in new }
             if !jar.isEmpty {
                 allHeaders["Cookie"] =
                     jar.map { "\($0.key)=\($0.value)" }.joined(separator: "; ")
@@ -178,13 +216,16 @@ final class Router {
         }
         absorbCookies(http, url: url)
         let finalUrl = http.url?.absoluteString ?? urlString
-        lock.lock(); lastUrl = finalUrl; lock.unlock()
+        lock.lock(); lastUrl = finalUrl; lastStatus = http.statusCode; lock.unlock()
 
         if [401, 403, 429].contains(http.statusCode) {
             let wait: TimeInterval = http.statusCode == 429 ? 600 : 1800
             lock.lock()
             cooldownUntil[route] = Date().addingTimeInterval(wait)
             lock.unlock()
+            if AccountStore.shared.noteFailure(status: http.statusCode) {
+                lock.lock(); cooldownUntil = [:]; lock.unlock()
+            }
             throw RouteClosed(route: route, status: http.statusCode)
         }
         if http.statusCode >= 400 {
@@ -197,6 +238,7 @@ final class Router {
             lock.unlock()
             throw RouteClosed(route: route, status: 401)
         }
+        AccountStore.shared.noteSuccess()
         if data.count > maxPageBytes {
             mark(route, false)
             throw IgdlError("\(route): response too large")
