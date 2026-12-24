@@ -166,7 +166,8 @@ final class Router {
         kind: String = "api",
         referer: String = "https://www.instagram.com/",
         form: [String: String]? = nil,
-        extraHeaders: [String: String] = [:]
+        extraHeaders: [String: String] = [:],
+        anonymous: Bool = false
     ) async throws -> String {
         if cooling(route) { throw RouteClosed(route: route, status: 429) }
         guard let url = URL(string: urlString) else {
@@ -178,7 +179,11 @@ final class Router {
         if let host = url.host, hostIs(host, "instagram.com") {
             // Optional saved account: its session cookies win over
             // the anonymous jar. Anonymous stays the default.
-            let account = AccountStore.shared.activeCookies()
+            // Some surfaces (profile SSR) only carry the user
+            // blob logged-out; logged-in HTML breaks the parser.
+            // Those callers pass anonymous: true.
+            let account = anonymous
+                ? [:] : AccountStore.shared.activeCookies()
             lock.lock()
             if identityId != AccountStore.shared.activeId {
                 identityId = AccountStore.shared.activeId

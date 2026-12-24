@@ -219,7 +219,8 @@ extension Engine {
 
         // Profile page (SSR): user + ordered timeline connection.
         if let page = try? await router.fetch(
-            "profile_page", "https://www.instagram.com/\(username)/", kind: "page") {
+            "profile_page", "https://www.instagram.com/\(username)/",
+            kind: "page", anonymous: true) {
             harvestPreloaders(page)
             let blobs = extractJsonBlobs(page)
             if let ssr = userFromBlobs(blobs, username) {
@@ -265,7 +266,8 @@ extension Engine {
                     CharacterSet(charactersIn: "-._~"))) ?? username
             if let raw = try? await router.fetch(
                 "web_profile_info",
-                "https://www.instagram.com/api/v1/users/web_profile_info/?username=\(encoded)"),
+                "https://www.instagram.com/api/v1/users/web_profile_info/?username=\(encoded)",
+                anonymous: true),
                let data = raw.data(using: .utf8),
                let parsed = (try? JSONSerialization.jsonObject(with: data))
                 as? [String: Any],
@@ -279,6 +281,91 @@ extension Engine {
                 router.mark("web_profile_info", true)
             } else {
                 router.mark("web_profile_info", false)
+            }
+        }
+
+        // Anonymous SSR empty (restricted): try the page with
+        // the selected account's session before the API routes.
+        if info == nil,
+           let page = try? await router.fetch(
+            "profile_page_acc", "https://www.instagram.com/\(username)/",
+            kind: "page") {
+            harvestPreloaders(page)
+            let blobs = extractJsonBlobs(page)
+            if let ssr = userFromBlobs(blobs, username) {
+                info = mergeProfile(info, toProfile(ssr, username))
+                if timeline == nil,
+                   let ordered = jDict(ssr["polaris_ordered_timeline_connection"]),
+                   jArr(ordered["edges"]) != nil {
+                    timeline = ordered
+                }
+            }
+            for blob in blobs {
+                if let user = findUser(blob, username) {
+                    info = mergeProfile(info, toProfile(user, username))
+                }
+                if timeline == nil {
+                    timeline = namedConnection(
+                        blob, "polaris_ordered_timeline_connection")
+                        ?? findConnection(blob)
+                }
+            }
+        }
+
+        // Restricted/age-gated accounts: the page answers 200
+        // with no user blob and web_profile_info 404s, even
+        // logged in. Resolve via topsearch -> users/<pk>/info,
+        // timeline via feed/user/<pk> (session cookies ride
+        // along when an account is selected).
+        if info == nil {
+            let encoded = username.addingPercentEncoding(
+                withAllowedCharacters: .alphanumerics.union(
+                    CharacterSet(charactersIn: "-._~"))) ?? username
+            var pk = ""
+            if let raw = try? await router.fetch(
+                "topsearch",
+                "https://www.instagram.com/api/v1/fbsearch/topsearch/?query=\(encoded)"),
+               let data = raw.data(using: .utf8),
+               let parsed = (try? JSONSerialization.jsonObject(with: data))
+                as? [String: Any] {
+                for entry in jArr(parsed["users"]) ?? [] {
+                    let user = jDict(jDict(entry)?["user"]) ?? [:]
+                    if jStr(user["username"]).lowercased()
+                        == username.lowercased() {
+                        pk = jStr(user["pk"])
+                        if pk.isEmpty { pk = jStr(user["id"]) }
+                        info = mergeProfile(info, toProfile(user, username))
+                        break
+                    }
+                }
+            }
+            if !pk.isEmpty {
+                if let raw = try? await router.fetch(
+                    "user_info",
+                    "https://www.instagram.com/api/v1/users/\(pk)/info/"),
+                   let data = raw.data(using: .utf8),
+                   let parsed = (try? JSONSerialization.jsonObject(with: data))
+                    as? [String: Any],
+                   let user = jDict(parsed["user"]) {
+                    info = mergeProfile(info, toProfile(user, username))
+                }
+                if timeline == nil,
+                   let raw = try? await router.fetch(
+                    "user_feed",
+                    "https://www.instagram.com/api/v1/feed/user/\(pk)/?count=12"),
+                   let data = raw.data(using: .utf8),
+                   let parsed = (try? JSONSerialization.jsonObject(with: data))
+                    as? [String: Any],
+                   let items = jArr(parsed["items"]), !items.isEmpty {
+                    timeline = [
+                        "edges": items.map { ["node": $0] },
+                        "page_info": [
+                            "has_next_page":
+                                (parsed["more_available"] as? Bool) == true,
+                            "end_cursor": jStr(parsed["next_max_id"]),
+                        ],
+                    ]
+                }
             }
         }
 
