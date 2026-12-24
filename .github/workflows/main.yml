@@ -7,67 +7,66 @@ on:
       - main
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
-  build-ios:
-    runs-on: macos-latest
+  logic-tests:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run logic harness
+        run: |
+          xcrun swiftc -Onone -parse-as-library -o /tmp/harness \
+            NOIR/Models.swift NOIR/Sources.swift NOIR/Net.swift \
+            NOIR/Search.swift scripts/logic_harness.swift
+          /tmp/harness
 
+  build-ios:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-15, macos-15-intel, macos-26-intel]
+    runs-on: ${{ matrix.runner }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Setup Flutter
-        uses: subosito/flutter-action@v2
-        with:
-          flutter-version: "3.47.7"
-          channel: stable
-          architecture: arm64
-          cache: true
-          cache-key: flutter-3.47.7-arm64
-          pub-cache: true
-
-      - name: Clean Previous Build
-        run: flutter clean
-
-      - name: Get Dependencies
-        run: flutter pub get
-
-      - name: Verify Podfile platform
-        run: head -1 ios/Podfile
-
-      - name: Align iOS Deployment Target
+      - name: Build iOS (unsigned)
         run: |
-          sed -i '' 's/IPHONEOS_DEPLOYMENT_TARGET = 1[0-5]\.[0-9];/IPHONEOS_DEPLOYMENT_TARGET = 16.1;/g' ios/Runner.xcodeproj/project.pbxproj
-          grep IPHONEOS_DEPLOYMENT_TARGET ios/Runner.xcodeproj/project.pbxproj
-
-      - name: Install CocoaPods
-        working-directory: ios
-        run: pod install --repo-update
-
-      - name: Analyze Dart Code
-        continue-on-error: false
-        run: flutter analyze --no-fatal-infos --no-fatal-warnings
-
-      - name: Build iOS
-        run: flutter build ios --release --no-codesign
+          xcodebuild -project NOIR.xcodeproj \
+            -scheme NOIR \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build
 
       - name: Package IPA
         shell: bash
         run: |
           set -euo pipefail
-          test -d build/ios/iphoneos/Runner.app
-          rm -rf Payload
-          rm -f NOIR.ipa
-          mkdir -p Payload
-          cp -R build/ios/iphoneos/Runner.app Payload/Runner.app
-          /usr/bin/zip -qry NOIR.ipa Payload
-          test -s NOIR.ipa
+          APP=$(find build -path "*Release-iphoneos/NOIR.app" -maxdepth 6 | head -1)
+          test -n "$APP"
+          rm -rf Payload NOIR.ipa
+          mkdir Payload
+          cp -R "$APP" Payload/NOIR.app
+          zip -qr NOIR.ipa Payload
           ls -lh NOIR.ipa
 
       - name: Upload IPA
         uses: actions/upload-artifact@v4
         with:
-          name: NOIR-IPA
+          name: NOIR-IPA-${{ matrix.runner }}
           path: NOIR.ipa
           if-no-files-found: error
+
+      - name: Publish IPA to release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "build-${{ github.run_number }}" \
+            --title "NOIR build ${{ github.run_number }}" \
+            --notes "Unsigned IPA" || true
+          gh release upload "build-${{ github.run_number }}" NOIR.ipa --clobber
