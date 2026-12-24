@@ -1,4 +1,4 @@
-name: Build NOIR iOS IPA
+name: Build IGDL iOS IPA
 
 on:
   workflow_dispatch:
@@ -9,9 +9,8 @@ on:
 permissions:
   contents: write
 
-# A new push cancels the older run instead of queueing behind it.
 concurrency:
-  group: noir-build-${{ github.ref }}
+  group: igdl-build-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -29,16 +28,15 @@ jobs:
       - name: Build iOS (unsigned)
         run: |
           set -euo pipefail
-          # The project may not sit at the repo root; find it.
-          PROJECT=$(find . -name "NOIR.xcodeproj" -maxdepth 4 | head -1)
+          PROJECT=$(find . -name "IGDL.xcodeproj" -maxdepth 4 | head -1)
           if [ -z "$PROJECT" ]; then
-            echo "NOIR.xcodeproj not found. Repo contents:"
-            find . -maxdepth 3 | head -50
+            echo "IGDL.xcodeproj not found. Xcode projects in repo:"
+            find . -name "*.xcodeproj" -maxdepth 4
             exit 1
           fi
           echo "Using project: $PROJECT"
           xcodebuild -project "$PROJECT" \
-            -scheme NOIR \
+            -scheme IGDL \
             -configuration Release \
             -sdk iphoneos \
             -derivedDataPath build \
@@ -52,29 +50,27 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          APP=$(find build -path "*Release-iphoneos/NOIR.app" -maxdepth 6 | head -1)
+          APP=$(find build -path "*Release-iphoneos/IGDL.app" -maxdepth 6 | head -1)
           test -n "$APP"
-          rm -rf Payload NOIR.ipa
+          rm -rf Payload IGDL.ipa
           mkdir Payload
-          cp -R "$APP" Payload/NOIR.app
-          zip -qr NOIR.ipa Payload
-          ls -lh NOIR.ipa
+          cp -R "$APP" Payload/IGDL.app
+          zip -qr IGDL.ipa Payload
+          ls -lh IGDL.ipa
 
       - name: Upload IPA
         uses: actions/upload-artifact@v4
         with:
-          name: NOIR-IPA-${{ matrix.runner }}
-          path: NOIR.ipa
+          name: IGDL-IPA-${{ matrix.runner }}
+          path: IGDL.ipa
           if-no-files-found: error
 
-      # Only one runner publishes the release, so the three matrix jobs
-      # don't race to create/upload the same release tag.
       - name: Publish IPA to release
         if: matrix.runner == 'macos-15-intel'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release create "build-${{ github.run_number }}" \
-            --title "NOIR build ${{ github.run_number }}" \
+            --title "IGDL build ${{ github.run_number }}" \
             --notes "Unsigned IPA" || true
-          gh release upload "build-${{ github.run_number }}" NOIR.ipa --clobber
+          gh release upload "build-${{ github.run_number }}" IGDL.ipa --clobber
