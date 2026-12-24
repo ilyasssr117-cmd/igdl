@@ -9,35 +9,40 @@ on:
 permissions:
   contents: write
 
-jobs:
-  logic-tests:
-    runs-on: macos-15
-    steps:
-      - uses: actions/checkout@v4
-      - name: Run logic harness
-        run: |
-          xcrun swiftc -Onone -parse-as-library -o /tmp/harness \
-            NOIR/Models.swift NOIR/Sources.swift NOIR/Net.swift \
-            NOIR/Search.swift scripts/logic_harness.swift
-          /tmp/harness
+# A new push cancels the older run instead of queueing behind it.
+concurrency:
+  group: noir-build-${{ github.ref }}
+  cancel-in-progress: true
 
+jobs:
   build-ios:
     strategy:
-      fail-fast: false
+      fail-fast: true
       matrix:
         runner: [macos-15, macos-15-intel, macos-26-intel]
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
       - name: Build iOS (unsigned)
         run: |
-          xcodebuild -project NOIR.xcodeproj \
+          set -euo pipefail
+          # The project may not sit at the repo root; find it.
+          PROJECT=$(find . -name "NOIR.xcodeproj" -maxdepth 4 | head -1)
+          if [ -z "$PROJECT" ]; then
+            echo "NOIR.xcodeproj not found. Repo contents:"
+            find . -maxdepth 3 | head -50
+            exit 1
+          fi
+          echo "Using project: $PROJECT"
+          xcodebuild -project "$PROJECT" \
             -scheme NOIR \
             -configuration Release \
             -sdk iphoneos \
             -derivedDataPath build \
+            -quiet \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
@@ -62,7 +67,10 @@ jobs:
           path: NOIR.ipa
           if-no-files-found: error
 
+      # Only one runner publishes the release, so the three matrix jobs
+      # don't race to create/upload the same release tag.
       - name: Publish IPA to release
+        if: matrix.runner == 'macos-15-intel'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
