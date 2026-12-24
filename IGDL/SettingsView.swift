@@ -5,6 +5,8 @@ import SwiftUI
 /// Downloads detail as caption under the label.
 struct SettingsView: View {
     @ObservedObject private var store = Store.shared
+    @ObservedObject private var accounts = AccountStore.shared
+    @State private var showLogin = false
     @State private var files: [LibraryFile] = []
     @State private var confirmDelete = false
 
@@ -14,6 +16,8 @@ struct SettingsView: View {
                 Text("Settings").largeTitleStyle()
                 Spacer().frame(height: 22)
 
+                accountsCard
+                Spacer().frame(height: 14)
                 GroupCard {
                     toggleRow(icon: "photo.on.rectangle",
                               label: "Also save to Photos",
@@ -46,6 +50,24 @@ struct SettingsView: View {
         .onChange(of: store.downloadsVersion) { _ in
             Task { files = await scanLibraryAsync() }
         }
+        .sheet(isPresented: $showLogin) {
+            NavigationStack {
+                InstagramLoginView { account in
+                    showLogin = false
+                    if let account {
+                        accounts.add(account)
+                        ToastCenter.shared.show("@\(account.username) added")
+                    }
+                }
+                .navigationTitle("Add Instagram account")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Cancel") { showLogin = false }
+                    }
+                }
+            }
+        }
         .alert("Delete all downloads?", isPresented: $confirmDelete) {
             Button("Cancel", role: .cancel) {}
             Button("Delete", role: .destructive) { deleteAll() }
@@ -75,5 +97,57 @@ struct SettingsView: View {
             Store.shared.downloadsChanged()
         }
         ToastCenter.shared.show("Deleted")
+    }
+}
+
+
+extension SettingsView {
+    /// Optional accounts: anonymous by default, up to two saved.
+    private var accountsCard: some View {
+        GroupCard {
+            GroupRow(icon: "person.crop.circle.badge.plus",
+                     label: "Instagram accounts",
+                     detail: accounts.active.map { "Using @\($0.username)" }
+                         ?? "Anonymous (no account)",
+                     divider: true)
+            GroupRow(icon: "eye.slash", label: "Anonymous",
+                     detail: accounts.activeId == nil ? "Active" : nil,
+                     action: { accounts.select(nil) }) {
+                if accounts.activeId == nil {
+                    Image(systemName: "checkmark").foregroundColor(Theme.red)
+                }
+            }
+            ForEach(accounts.accounts) { account in
+                GroupRow(icon: "person.crop.circle",
+                         label: "@\(account.username)",
+                         detail: accounts.activeId == account.id ? "Active" : nil,
+                         action: { accounts.select(account.id) }) {
+                    HStack(spacing: 14) {
+                        if accounts.activeId == account.id {
+                            Image(systemName: "checkmark")
+                                .foregroundColor(Theme.red)
+                        }
+                        Image(systemName: "trash")
+                            .foregroundColor(Theme.red)
+                            .contentShape(Rectangle())
+                            .onTapGesture { accounts.remove(account.id) }
+                    }
+                }
+            }
+            if accounts.accounts.count < AccountStore.maxAccounts {
+                GroupRow(icon: "plus.circle",
+                         label: accounts.accounts.isEmpty
+                             ? "Add Instagram account"
+                             : "Add a second account",
+                         detail: "Optional · official Instagram login",
+                         divider: false,
+                         action: { showLogin = true })
+            }
+            if !accounts.accounts.isEmpty {
+                toggleRow(icon: "arrow.triangle.2.circlepath",
+                          label: "Auto-switch on limit",
+                          value: $accounts.autoSwitch, divider: false)
+            }
+        }
     }
 }
