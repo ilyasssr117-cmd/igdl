@@ -51,9 +51,11 @@ struct Dock: View {
                         Button {
                             guard tab != item else { return }
                             hapticSelection()
-                            withAnimation(.spring(response: 0.34, dampingFraction: 0.78)) {
-                                tab = item
-                            }
+                            // No withAnimation: it crossfaded all four
+                            // live pages (glass blur included) and taps
+                            // felt delayed. The capsule animates itself
+                            // via .animation(value: tab) above.
+                            tab = item
                         } label: {
                             VStack(spacing: 4) {
                                 ZStack(alignment: .topTrailing) {

@@ -81,12 +81,29 @@ struct MediaItem: Identifiable, Hashable {
         if isVideo && category == .reels && !shortcode.isEmpty {
             return "reel:\(shortcode)"
         }
-        let stableID = mediaId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let stableID = Self.canonicalMediaId(mediaId)
         if !stableID.isEmpty && stableID != shortcode {
             return "media:\(stableID)"
         }
         let path = URL(string: url)?.path ?? url
         return "\(kind.rawValue):\(path)"
+    }
+
+    /// Instagram surfaces disagree on ID spelling: REST
+    /// carousel_media children carry id "<pk>_<userPk>" (and a
+    /// separate pk), GraphQL sidecar children carry id "<pk>".
+    /// Without canonicalising, the same slide arriving from two
+    /// surfaces in the resolve race keys differently and a
+    /// 6-slide carousel previews as 12.
+    static func canonicalMediaId(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let cut = trimmed.firstIndex(of: "_") else { return trimmed }
+        let head = trimmed[..<cut]
+        let tail = trimmed[trimmed.index(after: cut)...]
+        guard !head.isEmpty, !tail.isEmpty,
+              head.allSatisfy(\.isNumber), tail.allSatisfy(\.isNumber)
+        else { return trimmed }
+        return String(head)
     }
 
     /// Prefer the strongest metadata while keeping the first stable URL.
@@ -117,7 +134,12 @@ struct MediaItem: Identifiable, Hashable {
               category: MediaCategory? = nil, thumbUrl: String? = nil) -> MediaItem {
         var copy = self
         if let username, !username.isEmpty { copy.username = username }
-        if let shortcode, !shortcode.isEmpty { copy.shortcode = shortcode }
+        // Never restamp a foreign item with the target shortcode:
+        // that laundered suggested/reel media into this post and
+        // defeated every downstream target filter.
+        if let shortcode, !shortcode.isEmpty, copy.shortcode.isEmpty {
+            copy.shortcode = shortcode
+        }
         if let category { copy.category = copy.category.merged(with: category) }
         // A picture is never a reel, whatever hint stamped it.
         // (Bulk merged reels-tab edges over picture posts and
@@ -220,13 +242,38 @@ struct GridPost: Identifiable {
 /// One canonical media merge path shared by extraction, preview and
 /// download preparation. Different carousel slides remain distinct
 /// because they have distinct media IDs (or distinct URL paths).
+/// Strict per-post scoping. A preview/download for one post must
+/// contain only that post's media. Surfaces mix in suggested and
+/// neighbouring media (a reel cover inside a 2-item post made it
+/// preview as 5): foreign-shortcode items are never ours, and
+/// empty-shortcode items are unprovenanced — kept only when no
+/// item proves the target (mirror services stamp the target, so
+/// a proven set plus empty extras means the extras are foreign).
+func scopedToPost(_ items: [MediaItem], shortcode: String) -> [MediaItem] {
+    guard !shortcode.isEmpty else { return items }
+    let proven = items.filter { $0.shortcode == shortcode }
+    if !proven.isEmpty { return proven }
+    return items.filter { $0.shortcode.isEmpty }
+}
+
 func uniqueMediaItems(_ items: [MediaItem]) -> [MediaItem] {
     // If any source proves a Reel video for a shortcode, a picture from
     // another source with the same shortcode is its poster, not a slide.
     let provenReels = Set(items.filter {
         $0.isVideo && $0.category == .reels && !$0.shortcode.isEmpty
     }.map(\.shortcode))
+    // A picture stamped .reels is a poster, and a picture whose
+    // file is a reel video's thumbnail is that reel's cover —
+    // even when its shortcode is empty or a different post's.
+    let reelThumbPaths = Set(items.filter {
+        $0.isVideo && $0.category == .reels && !$0.thumbUrl.isEmpty
+    }.compactMap { URL(string: $0.thumbUrl)?.path })
     let normalized = items.compactMap { item -> MediaItem? in
+        if !item.isVideo {
+            if item.category == .reels { return nil }
+            let path = URL(string: item.url)?.path ?? ""
+            if !path.isEmpty && reelThumbPaths.contains(path) { return nil }
+        }
         guard provenReels.contains(item.shortcode) else { return item }
         guard item.isVideo else { return nil }
         return item.with(category: .reels)
@@ -235,11 +282,19 @@ func uniqueMediaItems(_ items: [MediaItem]) -> [MediaItem] {
     var positions: [String: Int] = [:]
     var result: [MediaItem] = []
     for item in normalized {
-        let key = item.key
-        if let index = positions[key] {
+        // Second identity: the CDN file path. Surfaces that omit
+        // or respell the media ID still serve the same file for
+        // the same slide; distinct slides never share a path.
+        let path = URL(string: item.url)?.path ?? ""
+        let pathKey = path.count > 1 ? "\(item.kind.rawValue):\(path)" : ""
+        if let index = positions[item.key]
+            ?? (pathKey.isEmpty ? nil : positions[pathKey]) {
             result[index] = result[index].merging(item)
+            positions[item.key] = index
+            if !pathKey.isEmpty { positions[pathKey] = index }
         } else {
-            positions[key] = result.count
+            positions[item.key] = result.count
+            if !pathKey.isEmpty { positions[pathKey] = result.count }
             result.append(item)
         }
     }

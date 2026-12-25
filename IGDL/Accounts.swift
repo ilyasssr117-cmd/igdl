@@ -32,7 +32,10 @@ final class AccountStore: ObservableObject {
     /// nil = anonymous (default).
     @Published private(set) var activeId: String?
     @Published var autoSwitch: Bool {
-        didSet { UserDefaults.standard.set(autoSwitch, forKey: "igdl.autoSwitch") }
+        didSet {
+            UserDefaults.standard.set(autoSwitch, forKey: "igdl.autoSwitch")
+            lock.lock(); sessionAutoSwitch = autoSwitch; lock.unlock()
+        }
     }
 
     private let lock = NSLock()
@@ -40,6 +43,7 @@ final class AccountStore: ObservableObject {
     // network threads never race SwiftUI mutations or block publishers.
     private var sessionAccounts: [IgAccount] = []
     private var sessionActiveId: String?
+    private var sessionAutoSwitch = false
     private var failureStreak = 0
 
     private init() {
@@ -51,6 +55,7 @@ final class AccountStore: ObservableObject {
         }
         sessionAccounts = accounts
         sessionActiveId = activeId
+        sessionAutoSwitch = autoSwitch
     }
 
     var active: IgAccount? {
@@ -67,8 +72,11 @@ final class AccountStore: ObservableObject {
     }
 
     private func onMain(_ work: @escaping () -> Void) {
+        // Async, never sync: main.sync from a network thread waits
+        // for the runloop and can deadlock against a main-thread
+        // caller waiting on that thread. UI state applies next tick.
         if Thread.isMainThread { work() }
-        else { DispatchQueue.main.sync(execute: work) }
+        else { DispatchQueue.main.async(execute: work) }
     }
 
     func select(_ id: String?) {
@@ -129,9 +137,7 @@ final class AccountStore: ObservableObject {
     /// should trigger account rotation or cooldown clearing.
     @discardableResult
     func noteFailure(status: Int) -> Bool {
-        let enabled = Thread.isMainThread
-            ? autoSwitch
-            : DispatchQueue.main.sync { self.autoSwitch }
+        lock.lock(); let enabled = sessionAutoSwitch; lock.unlock()
         guard enabled, status == 401 else { return false }
         lock.lock()
         failureStreak += 1

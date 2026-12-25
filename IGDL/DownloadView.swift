@@ -6,7 +6,6 @@ import UIKit
 /// remains the decision point before anything is downloaded.
 struct DownloadView: View {
     @ObservedObject private var state = AppState.shared
-    @ObservedObject private var downloads = DownloadManager.shared
     @State private var field = ""
     @State private var busy = false
     @State private var clipboardLink: String?
@@ -146,40 +145,7 @@ struct DownloadView: View {
                     }
                     .padding(.vertical, 20)
 
-                    let active = downloads.jobs.filter { $0.isActive }
-                    if !active.isEmpty {
-                        StudioPanel(padding: 16) {
-                            VStack(alignment: .leading, spacing: 14) {
-                                HStack {
-                                    StudioEyebrow(text: "LIVE TRANSFERS", color: Theme.electricBlue)
-                                    Spacer()
-                                    StudioPill(title: "\(active.count) ACTIVE",
-                                               symbol: "arrow.down.circle.fill",
-                                               tint: Theme.electricBlue)
-                                }
-                                ForEach(active) { job in
-                                    VStack(alignment: .leading, spacing: 7) {
-                                        HStack(spacing: 10) {
-                                            Image(systemName: "arrow.down.doc")
-                                                .foregroundColor(Theme.acid)
-                                            Text(job.title)
-                                                .font(.system(size: 13, weight: .semibold))
-                                                .foregroundColor(Theme.text)
-                                                .lineLimit(1)
-                                            Spacer()
-                                            Text(job.progress >= 0
-                                                 ? "\(Int((job.progress * 100).rounded()))%" : "…")
-                                                .font(.system(size: 12, weight: .bold, design: .rounded))
-                                                .monospacedDigit()
-                                                .foregroundColor(Theme.acid)
-                                        }
-                                        ThinProgress(value: job.progress)
-                                    }
-                                }
-                            }
-                        }
-                        .padding(.bottom, 12)
-                    }
+                    LiveTransfersPanel()
                 }
                 .padding(.horizontal, Theme.margin)
                 .padding(.top, 22)
@@ -280,6 +246,50 @@ struct DownloadView: View {
                 posterUrl: resolved.first?.thumbUrl ?? "",
                 items: resolved,
                 category: resolved.first?.category ?? .posts)
+        }
+    }
+}
+
+/// Isolated observer: progress ticks re-render only this panel,
+/// never the whole Studio page (glass, metrics, intake).
+private struct LiveTransfersPanel: View {
+    @ObservedObject private var downloads = DownloadManager.shared
+    var body: some View {
+        Group {
+            let active = downloads.jobs.filter { $0.isActive }
+            if !active.isEmpty {
+                StudioPanel(padding: 16) {
+                    VStack(alignment: .leading, spacing: 14) {
+                        HStack {
+                            StudioEyebrow(text: "LIVE TRANSFERS", color: Theme.electricBlue)
+                            Spacer()
+                            StudioPill(title: "\(active.count) ACTIVE",
+                                       symbol: "arrow.down.circle.fill",
+                                       tint: Theme.electricBlue)
+                        }
+                        ForEach(active) { job in
+                            VStack(alignment: .leading, spacing: 7) {
+                                HStack(spacing: 10) {
+                                    Image(systemName: "arrow.down.doc")
+                                        .foregroundColor(Theme.acid)
+                                    Text(job.title)
+                                        .font(.system(size: 13, weight: .semibold))
+                                        .foregroundColor(Theme.text)
+                                        .lineLimit(1)
+                                    Spacer()
+                                    Text(job.progress >= 0
+                                         ? "\(Int((job.progress * 100).rounded()))%" : "…")
+                                        .font(.system(size: 12, weight: .bold, design: .rounded))
+                                        .monospacedDigit()
+                                        .foregroundColor(Theme.acid)
+                                }
+                                ThinProgress(value: job.progress)
+                            }
+                        }
+                    }
+                }
+                .padding(.bottom, 12)
+            }
         }
     }
 }

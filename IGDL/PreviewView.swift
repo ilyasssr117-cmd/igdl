@@ -72,7 +72,8 @@ struct PreviewView: View {
         // index was clamped against the unfiltered count, so removing
         // duplicate CDN renditions could leave TabView pointing past the
         // final real page.
-        let normalized = uniqueMediaItems(request.items.map {
+        let normalized = uniqueMediaItems(scopedToPost(
+            request.items, shortcode: request.shortcode).map {
             $0.with(category: request.category)
         })
         _items = State(initialValue: normalized)
@@ -175,7 +176,8 @@ struct PreviewView: View {
 
         if !request.shortcode.isEmpty,
            let cached = ResolvedCache.shared.get(request.shortcode) {
-            let normalized = uniqueMediaItems(cached.map {
+            let normalized = uniqueMediaItems(scopedToPost(
+                cached, shortcode: request.shortcode).map {
                 $0.with(category: request.category)
             })
             if !normalized.isEmpty {
@@ -187,7 +189,8 @@ struct PreviewView: View {
         guard let resolve = request.resolve else { return }
         let resolved = await resolve()
         guard !Task.isCancelled else { return }
-        let tagged = uniqueMediaItems(resolved.map {
+        let tagged = uniqueMediaItems(scopedToPost(
+            resolved, shortcode: request.shortcode).map {
             $0.with(category: request.category)
         })
         if !request.shortcode.isEmpty && !tagged.isEmpty {
@@ -509,8 +512,10 @@ final class ResolvedCache {
 
     func set(_ shortcode: String, _ items: [MediaItem]) {
         lock.lock(); defer { lock.unlock() }
-        let combined = (store[shortcode] ?? []) + items
-        store[shortcode] = uniqueMediaItems(combined)
+        // Replace, never merge: merging accumulated stale foreign
+        // items from earlier resolves into every later preview.
+        store[shortcode] = uniqueMediaItems(
+            scopedToPost(items, shortcode: shortcode))
         accessOrder.removeAll { $0 == shortcode }
         accessOrder.append(shortcode)
         while store.count > capacity, let oldest = accessOrder.first {

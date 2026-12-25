@@ -156,7 +156,8 @@ extension Engine {
                          route: "profile_grid",
                          hint: isClip ? .reels : .posts)
             // A poster-only node must not count as resolved media.
-            let usable = direct.filter { isCarousel || $0.isVideo == isVideo }
+            let usable = scopedToPost(direct, shortcode: code)
+                .filter { isCarousel || $0.isVideo == isVideo }
             let thumb = {
                 let a = jStr(node["display_uri"])
                 if !a.isEmpty { return a }

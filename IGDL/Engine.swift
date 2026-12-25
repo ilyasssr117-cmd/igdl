@@ -222,9 +222,7 @@ final class Engine {
                 var seen = Set<String>()
                 collectMedia(data["data"] ?? data, into: &items,
                              seen: &seen, route: "graphql", hint: hint)
-                items.removeAll {
-                    !$0.shortcode.isEmpty && $0.shortcode != shortcode
-                }
+                items = scopedToPost(items, shortcode: shortcode)
                 if !items.isEmpty { return items }
             } catch let e as RouteClosed {
                 if e.status == 429 { break }
@@ -257,7 +255,7 @@ final class Engine {
         var seen = Set<String>()
         collectMedia(jDict(parsed)?["items"] ?? parsed, into: &items,
                      seen: &seen, route: "media_api", hint: hint)
-        return items
+        return scopedToPost(items, shortcode: shortcode)
     }
 
     private func savefrom(_ shortcode: String, hint: MediaCategory) async throws -> [MediaItem] {
@@ -593,9 +591,8 @@ final class Engine {
                         // Filter foreign media BEFORE the race counts
                         // it, so it cannot finish the race and then
                         // be deleted, leaving nothing.
-                        let items = (try await run()).filter {
-                            $0.shortcode.isEmpty || $0.shortcode == shortcode
-                        }
+                        let items = scopedToPost(try await run(),
+                                                 shortcode: shortcode)
                         let useful = expectVideo
                             ? items.contains { $0.isVideo }
                             : !items.isEmpty
@@ -618,9 +615,7 @@ final class Engine {
             // how one reel preview gained a second page showing
             // the previous reel). Carousel children may carry no
             // shortcode; a different shortcode is never ours.
-            let ours = items.filter {
-                $0.shortcode.isEmpty || $0.shortcode == shortcode
-            }
+            let ours = scopedToPost(items, shortcode: shortcode)
             let metadataProvedReel = ours.contains {
                 $0.isVideo && $0.category == .reels
             }

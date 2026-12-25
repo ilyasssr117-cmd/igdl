@@ -352,12 +352,15 @@ struct ProfileView: View {
         .buttonStyle(PressStyle())
         .accessibilityLabel("\(post.isClip ? "Reel" : (post.isCarousel ? "Carousel" : (post.isVideo ? "Video post" : "Photo post"))), @\(info.username)")
         .accessibilityHint("Opens media preview. Long press to select.")
-        .onLongPressGesture(minimumDuration: 0.45) {
-            suppressTapUntil = Date().addingTimeInterval(0.6)
-            hapticLight()
-            selecting = true
-            selectedPosts.insert(post.shortcode)
-        }
+        // Simultaneous: plain onLongPressGesture makes the Button
+        // wait out the 0.45s recognizer before firing the tap.
+        .simultaneousGesture(
+            LongPressGesture(minimumDuration: 0.45).onEnded { _ in
+                suppressTapUntil = Date().addingTimeInterval(0.6)
+                hapticLight()
+                selecting = true
+                selectedPosts.insert(post.shortcode)
+            })
     }
 
     // MARK: - Actions

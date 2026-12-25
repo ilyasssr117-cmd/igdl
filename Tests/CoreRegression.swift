@@ -121,6 +121,93 @@ struct CoreRegression {
         expect(spoofedLink.kind == .unknown && !isReelUrl("https://instagram.com.evil.example/reel/ReelCode01/"),
                "Lookalike domains are not treated as Instagram")
 
+        // Regression (Cet8cFQrmZs): a 6-slide carousel previewed
+        // as 12 because REST children spell id "<pk>_<userPk>"
+        // while GraphQL children spell it "<pk>", so the resolve
+        // race merged both surfaces without collapsing slides.
+        var restItems: [MediaItem] = []
+        var restSeen = Set<String>()
+        let restCarousel: [String: Any] = [
+            "media_type": 8, "code": "Cet8cFQrmZs",
+            "carousel_media": (1...6).map { i in
+                ["media_type": 1, "id": "290000000000000000\(i)_424242",
+                 "pk": 2900000000000000000 + i,
+                 "image_versions2": ["candidates": [[
+                    "url": "https://scontent.cdninstagram.com/v/t51.2885-15/slide\(i).jpg?sig=rest",
+                    "width": 1080, "height": 1350]]]] as [String: Any]
+            },
+        ]
+        collectMedia(restCarousel, into: &restItems, seen: &restSeen)
+        var gqlItems: [MediaItem] = []
+        var gqlSeen = Set<String>()
+        let gqlCarousel: [String: Any] = [
+            "__typename": "GraphSidecar", "shortcode": "Cet8cFQrmZs",
+            "edge_sidecar_to_children": ["edges": (1...6).map { i in
+                ["node": ["__typename": "GraphImage",
+                          "id": "290000000000000000\(i)",
+                          "display_url": "https://scontent-ams.cdninstagram.com/v/t51.2885-15/slide\(i).jpg?sig=gql"]]
+            }],
+        ]
+        collectMedia(gqlCarousel, into: &gqlItems, seen: &gqlSeen)
+        expect(restItems.count == 6 && gqlItems.count == 6,
+               "Each surface alone yields the 6 carousel slides")
+        expect(uniqueMediaItems(restItems + gqlItems).count == 6,
+               "REST + GraphQL copies of one carousel collapse to 6, not 12")
+        let respelled = [
+            MediaItem(kind: .picture, url: "https://a.cdninstagram.com/x/one.jpg?s=1",
+                      shortcode: "Cet8cFQrmZs", mediaId: "111_222"),
+            MediaItem(kind: .picture, url: "https://b.cdninstagram.com/x/one.jpg?s=2",
+                      shortcode: "Cet8cFQrmZs", mediaId: "111"),
+            MediaItem(kind: .picture, url: "https://a.cdninstagram.com/x/two.jpg?s=1",
+                      shortcode: "Cet8cFQrmZs", mediaId: "333_222"),
+        ]
+        expect(uniqueMediaItems(respelled).count == 2,
+               "Respelled media IDs and shared CDN paths collapse, distinct slides stay")
+
+        // Regression (@iammirvge): a 2-item post previewed as 5
+        // with a reel cover inside. Suggested/neighbouring media
+        // (foreign or empty shortcode) must never join the post.
+        let mixedPreview = [
+            MediaItem(kind: .picture, url: "https://cdninstagram.com/p/one.jpg",
+                      shortcode: "TargetPost1", mediaId: "11"),
+            MediaItem(kind: .picture, url: "https://cdninstagram.com/p/two.jpg",
+                      shortcode: "TargetPost1", mediaId: "12"),
+            MediaItem(kind: .picture, url: "https://cdninstagram.com/cover/reel.jpg",
+                      shortcode: "", mediaId: "99"),
+            MediaItem(kind: .video, url: "https://cdninstagram.com/v/reel.mp4",
+                      shortcode: "ForeignReel", mediaId: "98",
+                      thumbUrl: "https://cdninstagram.com/cover/reel.jpg",
+                      category: .reels),
+            MediaItem(kind: .picture, url: "https://cdninstagram.com/p/other.jpg",
+                      shortcode: "OtherPost22", mediaId: "97"),
+        ]
+        expect(scopedToPost(mixedPreview, shortcode: "TargetPost1").count == 2,
+               "Preview scope keeps only the target post's 2 items, not 5")
+        expect(uniqueMediaItems(mixedPreview).count == 4,
+               "Reel cover picture drops even with empty shortcode")
+        let mirrorOnly = [
+            MediaItem(kind: .picture, url: "https://cdninstagram.com/p/a.jpg"),
+            MediaItem(kind: .picture, url: "https://cdninstagram.com/p/b.jpg"),
+        ]
+        expect(scopedToPost(mirrorOnly, shortcode: "TargetPost1").count == 2,
+               "Unprovenanced mirror items survive when nothing proves target")
+        expect(mixedPreview[3].with(shortcode: "TargetPost1").shortcode == "ForeignReel",
+               "with(shortcode:) never restamps foreign media as the target")
+        let posterStamped = uniqueMediaItems([
+            MediaItem(kind: .picture, url: "https://cdninstagram.com/cover/x.jpg",
+                       shortcode: "SomeReel123", category: .reels),
+        ])
+        expect(posterStamped.isEmpty,
+               "A picture stamped as a Reel is a poster, never an item")
+
+        // Page payload: target carousel (2) + suggested reel cover
+        // with no code + foreign post, all in one blob.
+        let mixedPage = #"<html><script type="application/json">{"data":{"xdt_api__v1__media__shortcode__web_info":{"items":[{"code":"TargetPost1","media_type":8,"carousel_media":[{"media_type":1,"pk":11,"image_versions2":{"candidates":[{"url":"https://cdninstagram.com/p/one.jpg","width":1080,"height":1350}]}},{"media_type":1,"pk":12,"image_versions2":{"candidates":[{"url":"https://cdninstagram.com/p/two.jpg","width":1080,"height":1350}]}}]}]},"suggested":[{"__typename":"GraphImage","display_url":"https://cdninstagram.com/cover/reel.jpg"},{"__typename":"GraphImage","shortcode":"OtherPost22","display_url":"https://cdninstagram.com/p/other.jpg"}]}}</script></html>"#
+        let mixedItems = itemsFromHtml(mixedPage, route: "fixture",
+                                       targetCode: "TargetPost1", hint: .posts)
+        expect(mixedItems.count == 2,
+               "Suggested media in page payload does not enter the post preview")
+
         print("All core regression checks passed.")
     }
 }

@@ -104,10 +104,14 @@ func collectMedia(_ node: Any?, into out: inout [MediaItem],
         ? parentCode : ownCode
     let takenAt = safeInt(node["taken_at_timestamp"] ?? node["taken_at"])
     let mediaId = {
+        // pk is the bare media pk on every surface; id is
+        // "<pk>_<userPk>" on REST carousel children but "<pk>"
+        // on GraphQL sidecar children. Prefer pk so the same
+        // slide keys identically whichever surface delivered it.
+        let pk = jStr(node["pk"])
+        if !pk.isEmpty { return pk }
         let a = jStr(node["id"])
-        if !a.isEmpty { return a }
-        let b = jStr(node["pk"])
-        return b.isEmpty ? shortcode : b
+        return a.isEmpty ? shortcode : MediaItem.canonicalMediaId(a)
     }()
     let owner = jDict(node["owner"]) ?? jDict(node["user"])
     let username = owner.map { jStr($0["username"]) } ?? ""
@@ -141,7 +145,9 @@ func collectMedia(_ node: Any?, into out: inout [MediaItem],
         }
     }
 
-    if typename == "GraphSidecar" || mediaType == 8 {
+    if typename == "GraphSidecar" || mediaType == 8
+        || jArr(node["carousel_media"]) != nil
+        || jDict(node["edge_sidecar_to_children"]) != nil {
         var children: [Any] = []
         if let edges = jDict(node["edge_sidecar_to_children"]),
            let list = jArr(edges["edges"]) {
@@ -211,10 +217,15 @@ func collectMedia(_ node: Any?, into out: inout [MediaItem],
         }
     }
 
+    // Generic containers: descendants are NOT this node's media.
+    // Propagating the parent shortcode here stamped suggested /
+    // neighbouring items (incl. reel covers with no code of
+    // their own) as belonging to the target post. Only true
+    // carousel children inherit the parent code (handled above).
     for value in node.values where value is [String: Any] || value is [Any] {
         collectMedia(value, into: &out, seen: &seen, route: route,
                      hint: hint, inCarousel: inCarousel,
-                     parentCode: parentCode.isEmpty ? shortcode : parentCode)
+                     parentCode: inCarousel ? parentCode : "")
     }
 }
 
@@ -341,8 +352,8 @@ func itemsFromHtml(_ page: String, route: String = "",
     for blob in extractJsonBlobs(page) {
         collectMedia(blob, into: &items, seen: &seen, route: route, hint: hint)
     }
-    if !targetCode.isEmpty && items.contains(where: { !$0.shortcode.isEmpty }) {
-        items = items.filter { $0.shortcode.isEmpty || $0.shortcode == targetCode }
+    if !targetCode.isEmpty {
+        items = scopedToPost(items, shortcode: targetCode)
     }
 
     // Raw mp4 mining stamps any video in the page with the

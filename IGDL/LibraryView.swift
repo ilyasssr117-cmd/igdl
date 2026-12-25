@@ -200,12 +200,15 @@ struct LibraryView: View {
         .buttonStyle(PressStyle())
         .accessibilityLabel("\(file.isVideo ? "Video" : "Photo"), \(file.name), \(fmtBytes(file.size))")
         .accessibilityHint("Opens saved media. Long press to select.")
-        .onLongPressGesture(minimumDuration: 0.45) {
-            suppressTapUntil = Date().addingTimeInterval(0.6)
-            hapticLight()
-            selecting = true
-            selected.insert(file.id)
-        }
+        // Simultaneous: plain onLongPressGesture makes the Button
+        // wait out the 0.45s recognizer before firing the tap.
+        .simultaneousGesture(
+            LongPressGesture(minimumDuration: 0.45).onEnded { _ in
+                suppressTapUntil = Date().addingTimeInterval(0.6)
+                hapticLight()
+                selecting = true
+                selected.insert(file.id)
+            })
     }
 
     /// Coalesced async reload: a burst of download completions
