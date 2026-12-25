@@ -14,9 +14,9 @@ import WebKit
 ///
 /// Cookies only ever grant what that account itself can access;
 /// nothing here bypasses private/restricted content the account
-/// has no right to, and rate limits are respected: on 401/429
-/// the app may switch to the other saved account (or back to
-/// anonymous) instead of hammering the limited one.
+/// has no right to. Expired authentication may switch to another
+/// saved identity, while 403 and 429 are never treated as a cue
+/// to rotate accounts or evade an access/rate restriction.
 
 struct IgAccount: Codable, Identifiable, Equatable {
     var id: String          // ds_user_id
@@ -36,6 +36,10 @@ final class AccountStore: ObservableObject {
     }
 
     private let lock = NSLock()
+    // Router-only snapshots live separately from @Published UI state so
+    // network threads never race SwiftUI mutations or block publishers.
+    private var sessionAccounts: [IgAccount] = []
+    private var sessionActiveId: String?
     private var failureStreak = 0
 
     private init() {
@@ -45,63 +49,98 @@ final class AccountStore: ObservableObject {
            accounts.contains(where: { $0.id == saved }) {
             activeId = saved
         }
+        sessionAccounts = accounts
+        sessionActiveId = activeId
     }
 
     var active: IgAccount? {
         accounts.first { $0.id == activeId }
     }
 
-    /// Thread-safe snapshot for the Router.
-    func activeCookies() -> [String: String] {
+    /// Atomically snapshots the identity and cookies for one HTTP request.
+    /// This prevents a request from combining cookies from one account with
+    /// the identity / anonymous jar state of another.
+    func sessionSnapshot() -> (id: String?, cookies: [String: String]) {
         lock.lock(); defer { lock.unlock() }
-        return accounts.first { $0.id == activeId }?.cookies ?? [:]
+        return (sessionActiveId,
+                sessionAccounts.first { $0.id == sessionActiveId }?.cookies ?? [:])
+    }
+
+    private func onMain(_ work: @escaping () -> Void) {
+        if Thread.isMainThread { work() }
+        else { DispatchQueue.main.sync(execute: work) }
     }
 
     func select(_ id: String?) {
-        DispatchQueue.main.async {
-            self.activeId = id
+        onMain {
+            self.lock.lock()
+            let changed = self.sessionActiveId != id
+            self.sessionActiveId = id
             self.failureStreak = 0
+            self.lock.unlock()
+            guard changed || self.activeId != id else { return }
+            self.activeId = id
             UserDefaults.standard.set(id, forKey: "igdl.activeAccount")
             NotificationCenter.default.post(name: .igdlAccountChanged, object: nil)
         }
     }
 
     func add(_ account: IgAccount) {
-        DispatchQueue.main.async {
-            if let i = self.accounts.firstIndex(where: { $0.id == account.id }) {
-                self.accounts[i] = account
-            } else if self.accounts.count < Self.maxAccounts {
-                self.accounts.append(account)
+        onMain {
+            var updated = self.accounts
+            if let i = updated.firstIndex(where: { $0.id == account.id }) {
+                updated[i] = account
+            } else if updated.count < Self.maxAccounts {
+                updated.append(account)
             } else {
                 return
             }
-            Self.keychainSave(self.accounts)
+            guard Self.keychainSave(updated) else {
+                ToastCenter.shared.show("Could not save the account securely")
+                return
+            }
+            self.lock.lock()
+            self.sessionAccounts = updated
+            self.lock.unlock()
+            self.accounts = updated
             self.select(account.id)
         }
     }
 
     func remove(_ id: String) {
-        DispatchQueue.main.async {
-            self.accounts.removeAll { $0.id == id }
-            Self.keychainSave(self.accounts)
-            if self.activeId == id { self.select(nil) }
+        onMain {
+            let updated = self.accounts.filter { $0.id != id }
+            guard updated.count != self.accounts.count else { return }
+            guard Self.keychainSave(updated) else {
+                ToastCenter.shared.show("Could not update secure account storage")
+                return
+            }
+            self.lock.lock()
+            self.sessionAccounts = updated
+            let wasActive = self.sessionActiveId == id
+            self.lock.unlock()
+            self.accounts = updated
+            if wasActive { self.select(nil) }
         }
     }
 
-    /// Called by Router on 401/429. With autoSwitch on and a
-    /// second account saved, rotate to it (or to anonymous when
-    /// the failing identity is the last account). Returns true
-    /// when the identity changed, so cooldowns can be cleared.
+    /// Only repeated authentication failures (401) can rotate identity.
+    /// 403 may represent restricted content and 429 is a rate limit; neither
+    /// should trigger account rotation or cooldown clearing.
     @discardableResult
     func noteFailure(status: Int) -> Bool {
-        guard autoSwitch, status == 401 || status == 429 else { return false }
+        let enabled = Thread.isMainThread
+            ? autoSwitch
+            : DispatchQueue.main.sync { self.autoSwitch }
+        guard enabled, status == 401 else { return false }
         lock.lock()
         failureStreak += 1
         let streak = failureStreak
+        let current = sessionActiveId
+        let next = sessionAccounts.first(where: { $0.id != current })?.id
         lock.unlock()
-        guard streak >= 2 else { return false }
-        let others = accounts.filter { $0.id != activeId }
-        select(others.first?.id)
+        guard streak >= 2, current != next else { return false }
+        select(next)
         return true
     }
 
@@ -113,19 +152,25 @@ final class AccountStore: ObservableObject {
 
     private static let service = "com.igdl.app.accounts"
 
-    private static func keychainSave(_ accounts: [IgAccount]) {
-        guard let data = try? JSONEncoder().encode(accounts) else { return }
+    @discardableResult
+    private static func keychainSave(_ accounts: [IgAccount]) -> Bool {
+        guard let data = try? JSONEncoder().encode(accounts) else { return false }
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: "accounts",
         ]
-        SecItemDelete(query as CFDictionary)
+        let update = [kSecValueData as String: data]
+        let status = SecItemUpdate(query as CFDictionary, update as CFDictionary)
+        if status == errSecSuccess { return true }
+        guard status == errSecItemNotFound else { return false }
+
         var add = query
         add[kSecValueData as String] = data
         add[kSecAttrAccessible as String] =
             kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-        SecItemAdd(add as CFDictionary, nil)
+        let addStatus = SecItemAdd(add as CFDictionary, nil)
+        return addStatus == errSecSuccess
     }
 
     private static func keychainLoad() -> [IgAccount]? {

@@ -38,10 +38,14 @@ final class Router {
     /// Anonymous cookies (csrftoken, mid, ig_did, ...) by name.
     private var cookies: [String: String] = [:]
     private var cooldownUntil: [String: Date] = [:]
+    /// A 429 pauses all Instagram routes, not just the one that happened
+    /// to observe it. Switching accounts never clears this network-wide
+    /// backoff because the limit may be IP/device scoped.
+    private var globalCooldownUntil: Date = .distantPast
     private var stats: [String: (ok: Int, fail: Int)] = [:]
     private(set) var lastUrl: String = ""
     /// Identity the anonymous jar/cooldowns belong to; reset on switch.
-    private var identityId: String? = AccountStore.shared.activeId
+    private var identityId: String?
 
     init(timeout: TimeInterval = 15) {
         let config = URLSessionConfiguration.ephemeral
@@ -51,10 +55,11 @@ final class Router {
         config.httpCookieAcceptPolicy = .never
         config.urlCache = nil
         session = URLSession(configuration: config)
+        identityId = AccountStore.shared.sessionSnapshot().id
     }
 
     var csrf: String? {
-        if let account = AccountStore.shared.activeCookies()["csrftoken"] {
+        if let account = AccountStore.shared.sessionSnapshot().cookies["csrftoken"] {
             return account
         }
         lock.lock(); defer { lock.unlock() }
@@ -75,8 +80,8 @@ final class Router {
 
     func cooling(_ route: String) -> Bool {
         lock.lock(); defer { lock.unlock() }
-        guard let until = cooldownUntil[route] else { return false }
-        return until > Date()
+        let now = Date()
+        return globalCooldownUntil > now || (cooldownUntil[route] ?? .distantPast) > now
     }
 
     func mark(_ route: String, _ success: Bool) {
@@ -93,8 +98,10 @@ final class Router {
 
     func order(_ routes: [String]) -> [String] {
         lock.lock(); defer { lock.unlock() }
+        let now = Date()
+        guard globalCooldownUntil <= now else { return [] }
         return routes
-            .filter { (cooldownUntil[$0] ?? .distantPast) <= Date() }
+            .filter { (cooldownUntil[$0] ?? .distantPast) <= now }
             .sorted { score($0) > score($1) }
     }
 
@@ -182,11 +189,11 @@ final class Router {
             // Some surfaces (profile SSR) only carry the user
             // blob logged-out; logged-in HTML breaks the parser.
             // Those callers pass anonymous: true.
-            let account = anonymous
-                ? [:] : AccountStore.shared.activeCookies()
+            let accountSnapshot = AccountStore.shared.sessionSnapshot()
+            let account = anonymous ? [:] : accountSnapshot.cookies
             lock.lock()
-            if identityId != AccountStore.shared.activeId {
-                identityId = AccountStore.shared.activeId
+            if identityId != accountSnapshot.id {
+                identityId = accountSnapshot.id
                 cookies = [:]
                 cooldownUntil = [:]
             }
@@ -227,8 +234,13 @@ final class Router {
             let wait: TimeInterval = http.statusCode == 429 ? 600 : 1800
             lock.lock()
             cooldownUntil[route] = Date().addingTimeInterval(wait)
+            if http.statusCode == 429 {
+                globalCooldownUntil = max(globalCooldownUntil,
+                                          Date().addingTimeInterval(wait))
+            }
             lock.unlock()
-            if AccountStore.shared.noteFailure(status: http.statusCode) {
+            if http.statusCode == 401,
+               AccountStore.shared.noteFailure(status: 401) {
                 lock.lock(); cooldownUntil = [:]; lock.unlock()
             }
             throw RouteClosed(route: route, status: http.statusCode)
@@ -241,6 +253,9 @@ final class Router {
             lock.lock()
             cooldownUntil[route] = Date().addingTimeInterval(600)
             lock.unlock()
+            if AccountStore.shared.noteFailure(status: 401) {
+                lock.lock(); cooldownUntil = [:]; lock.unlock()
+            }
             throw RouteClosed(route: route, status: 401)
         }
         AccountStore.shared.noteSuccess()

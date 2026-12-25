@@ -24,6 +24,7 @@
 		BA54BDDCAE98A8851E0B35CB /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 21E6E633D67FA229769BE715 /* SettingsView.swift */; };
 		D9B4D1FF84CCF138E45AB762 /* Store.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5D44E01064919F9A1DF1711E /* Store.swift */; };
 		04DE8236AA31B359340CD66B /* Theme.swift in Sources */ = {isa = PBXBuildFile; fileRef = BCE64D909983F95BC92B5BE4 /* Theme.swift */; };
+		9A7D15C43E8B4F1A90C1D4E2 /* StudioComponents.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B2E6F1A4C9D7B305E0A1F64 /* StudioComponents.swift */; };
 		61B53A95EC8A5AD7954BFF7D /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 9C1405A6FBD4A862E944E24E /* Assets.xcassets */; };
 /* End PBXBuildFile section */
 
@@ -45,6 +46,7 @@
 		21E6E633D67FA229769BE715 /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
 		5D44E01064919F9A1DF1711E /* Store.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Store.swift; sourceTree = "<group>"; };
 		BCE64D909983F95BC92B5BE4 /* Theme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Theme.swift; sourceTree = "<group>"; };
+		8B2E6F1A4C9D7B305E0A1F64 /* StudioComponents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StudioComponents.swift; sourceTree = "<group>"; };
 		9C1405A6FBD4A862E944E24E /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		6DD57B6B337B7EF8147905FF /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		42B067341BDDEBAD23A89870 /* IGDL.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = IGDL.app; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -89,6 +91,7 @@
 				21E6E633D67FA229769BE715 /* SettingsView.swift */,
 				5D44E01064919F9A1DF1711E /* Store.swift */,
 				BCE64D909983F95BC92B5BE4 /* Theme.swift */,
+				8B2E6F1A4C9D7B305E0A1F64 /* StudioComponents.swift */,
 				9C1405A6FBD4A862E944E24E /* Assets.xcassets */,
 				6DD57B6B337B7EF8147905FF /* Info.plist */,
 			);
@@ -189,6 +192,7 @@
 				BA54BDDCAE98A8851E0B35CB /* SettingsView.swift in Sources */,
 				D9B4D1FF84CCF138E45AB762 /* Store.swift in Sources */,
 				04DE8236AA31B359340CD66B /* Theme.swift in Sources */,
+				9A7D15C43E8B4F1A90C1D4E2 /* StudioComponents.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

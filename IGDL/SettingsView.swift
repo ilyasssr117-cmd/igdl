@@ -1,8 +1,7 @@
 import SwiftUI
 
-/// Settings, Dart settings_page.dart: largeTitle, spacing 22,
-/// GroupCards spacing 14, GroupRows, switch track redDark,
-/// Downloads detail as caption under the label.
+/// Studio controls for account sessions, appearance and local
+/// storage. Account persistence remains opt-in and Keychain-backed.
 struct SettingsView: View {
     @ObservedObject private var store = Store.shared
     @ObservedObject private var accounts = AccountStore.shared
@@ -13,8 +12,19 @@ struct SettingsView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
-                Text("Settings").largeTitleStyle()
-                Spacer().frame(height: 22)
+                StudioMark(compact: true)
+                Spacer().frame(height: 24)
+                StudioEyebrow(text: "SYSTEM CONTROL")
+                Text("Make it yours.")
+                    .font(.system(size: 34, weight: .black, design: .rounded))
+                    .tracking(-1.2)
+                    .foregroundColor(Theme.text)
+                    .padding(.top, 7)
+                Text("Accounts, appearance and storage — all in one place.")
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundColor(Theme.sub)
+                    .padding(.top, 5)
+                    .padding(.bottom, 22)
 
                 accountsCard
                 Spacer().frame(height: 14)
@@ -45,7 +55,7 @@ struct SettingsView: View {
             .padding(.top, 18)
             .padding(.bottom, Theme.pageBottom)
         }
-        .background(Theme.bg)
+        .background { StudioBackdrop() }
         .task { files = await scanLibraryAsync() }
         .onChange(of: store.downloadsVersion) { _ in
             Task { files = await scanLibraryAsync() }
@@ -78,9 +88,10 @@ struct SettingsView: View {
                            value: Binding<Bool>,
                            divider: Bool = true) -> some View {
         GroupRow(icon: icon, label: label, divider: divider) {
-            Toggle("", isOn: value)
+            Toggle(label, isOn: value)
                 .labelsHidden()
-                .tint(Theme.redDark)
+                .tint(Theme.acid)
+                .accessibilityLabel(label)
         }
     }
 
@@ -145,7 +156,7 @@ extension SettingsView {
             }
             if !accounts.accounts.isEmpty {
                 toggleRow(icon: "arrow.triangle.2.circlepath",
-                          label: "Auto-switch on limit",
+                          label: "Switch on expired session",
                           value: $accounts.autoSwitch, divider: false)
             }
         }

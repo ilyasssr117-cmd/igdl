@@ -1,10 +1,9 @@
 import SwiftUI
 import UIKit
 
-/// Download tab, Dart layout (download_page.dart): title,
-/// link field with Paste, clipboard banner, Get opens the
-/// preview directly. No selection grid, no reports, no
-/// technical words.
+/// Studio intake: a focused link-to-preview workflow with a
+/// distinctive media-workspace visual language. The preview
+/// remains the decision point before anything is downloaded.
 struct DownloadView: View {
     @ObservedObject private var state = AppState.shared
     @ObservedObject private var downloads = DownloadManager.shared
@@ -15,86 +14,178 @@ struct DownloadView: View {
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 0) {
-                Text("IGDL").largeTitleStyle()
-                Spacer().frame(height: 24)
+        ZStack {
+            StudioBackdrop()
+            ScrollView(showsIndicators: false) {
+                VStack(alignment: .leading, spacing: 0) {
+                    HStack {
+                        StudioMark()
+                        Spacer()
+                        StudioPill(title: busy ? "PROCESSING" : "READY TO CAPTURE",
+                                   symbol: busy ? "waveform" : "sparkle")
+                    }
+                    .padding(.bottom, 30)
 
-                HStack(spacing: 8) {
-                    TextField("Paste a link or @username", text: $field)
-                        .font(.system(size: 16))
-                        .foregroundColor(Theme.text)
-                        .autocorrectionDisabled()
-                        .textInputAutocapitalization(.never)
-                        .submitLabel(.go)
-                        .onSubmit { get() }
-                    SoftButton(label: "Paste", expand: false) { paste() }
-                }
-                .padding(.leading, 16)
-                .padding(.trailing, 6)
-                .padding(.vertical, 6)
-                .background(Theme.fill)
-                .clipShape(RoundedRectangle(cornerRadius: Theme.radiusCard,
-                                            style: .continuous))
+                    StudioEyebrow(text: "YOUR PERSONAL MEDIA STUDIO")
+                    HStack(alignment: .firstTextBaseline, spacing: 0) {
+                        Text("Keep the\n")
+                            .foregroundColor(Theme.text)
+                        + Text("moments.")
+                            .foregroundColor(Theme.acid)
+                    }
+                    .font(.system(size: 43, weight: .black, design: .rounded))
+                    .tracking(-2.0)
+                    .lineSpacing(-3)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.top, 12)
 
-                if let clipboardLink {
-                    Spacer().frame(height: 10)
-                    Button {
-                        field = clipboardLink
-                        self.clipboardLink = nil
-                        get()
-                    } label: {
-                        HStack(spacing: 10) {
-                            Image(systemName: "link")
-                                .font(.system(size: 18))
-                                .foregroundColor(Theme.red)
-                            Text("Open the link you copied").labelStyle()
-                            Spacer()
-                            Image(systemName: "chevron.right")
-                                .font(.system(size: 16, weight: .semibold))
+                    Text("Drop an Instagram link. Preview the media. Save exactly what matters.")
+                        .font(.system(size: 15, weight: .medium))
+                        .foregroundColor(Theme.sub)
+                        .lineSpacing(4)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.top, 12)
+                        .padding(.bottom, 24)
+
+                    StudioPanel(padding: 16, radius: 24) {
+                        VStack(alignment: .leading, spacing: 14) {
+                            HStack {
+                                StudioEyebrow(text: "01 / LINK INTAKE", color: Theme.acid)
+                                Spacer()
+                                Image(systemName: "viewfinder")
+                                    .font(.system(size: 17, weight: .semibold))
+                                    .foregroundColor(Theme.sub)
+                            }
+                            HStack(spacing: 10) {
+                                Image(systemName: "link")
+                                    .font(.system(size: 16, weight: .semibold))
+                                    .foregroundColor(Theme.acid)
+                                    .frame(width: 38, height: 42)
+                                    .background(Theme.acid.opacity(0.09),
+                                                in: RoundedRectangle(cornerRadius: 12))
+                                TextField("Paste a link or @username", text: $field)
+                                    .font(.system(size: 15, weight: .medium))
+                                    .foregroundColor(Theme.text)
+                                    .autocorrectionDisabled()
+                                    .textInputAutocapitalization(.never)
+                                    .keyboardType(.URL)
+                                    .submitLabel(.go)
+                                    .onSubmit { get() }
+                                Button { paste() } label: {
+                                    Image(systemName: "doc.on.clipboard")
+                                        .font(.system(size: 16, weight: .semibold))
+                                        .foregroundColor(Theme.text)
+                                        .frame(width: 42, height: 42)
+                                        .background(Theme.surface2.opacity(0.7),
+                                                    in: RoundedRectangle(cornerRadius: 12))
+                                }
+                                .buttonStyle(PressStyle())
+                                .accessibilityLabel("Paste from clipboard")
+                            }
+                            .padding(7)
+                            .background(Theme.bg.opacity(0.56),
+                                        in: RoundedRectangle(cornerRadius: 17, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 17, style: .continuous)
+                                .strokeBorder(Theme.text.opacity(0.08), lineWidth: 0.8))
+
+                            StudioActionButton(title: busy ? "Reading the source" : "Open media preview",
+                                               symbol: "arrow.down.to.line",
+                                               busy: busy) {
+                                get()
+                            }
+                            Text("Preview first. Choose one item or save the complete set.")
+                                .font(.system(size: 11, weight: .medium))
                                 .foregroundColor(Theme.sub)
+                                .frame(maxWidth: .infinity, alignment: .center)
                         }
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 13)
-                        .background(Theme.fill)
-                        .clipShape(RoundedRectangle(
-                            cornerRadius: Theme.radiusCard, style: .continuous))
-                        .contentShape(RoundedRectangle(
-                            cornerRadius: Theme.radiusCard, style: .continuous))
                     }
-                    .buttonStyle(PressStyle())
-                }
 
-                Spacer().frame(height: 14)
-                RedButton(label: busy ? "Loading…" : "Get",
-                          icon: "arrow.down.circle.fill", busy: busy) {
-                    get()
-                }
-
-                let active = downloads.jobs.filter { $0.isActive }
-                if !active.isEmpty {
-                    Spacer().frame(height: 28)
-                    Text("Downloading").headStyle()
-                    Spacer().frame(height: 10)
-                    ForEach(active) { job in
-                        HStack(spacing: 8) {
-                            Text(job.title).labelStyle().lineLimit(1)
-                            Spacer()
-                            Text(job.progress >= 0
-                                 ? "\(Int((job.progress * 100).rounded()))%" : "…")
-                                .captionStyle()
+                    if let clipboardLink {
+                        Button {
+                            field = clipboardLink
+                            self.clipboardLink = nil
+                            get()
+                        } label: {
+                            HStack(spacing: 10) {
+                                Image(systemName: "arrow.turn.down.right")
+                                    .foregroundColor(Theme.acid)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("LINK DETECTED")
+                                        .font(.system(size: 9, weight: .black, design: .rounded))
+                                        .tracking(1.3)
+                                        .foregroundColor(Theme.acid)
+                                    Text("Open the copied Instagram link")
+                                        .font(.system(size: 13, weight: .semibold))
+                                        .foregroundColor(Theme.text)
+                                }
+                                Spacer()
+                                Image(systemName: "arrow.up.right")
+                                    .foregroundColor(Theme.sub)
+                            }
+                            .padding(14)
+                            .background(Theme.surface, in: RoundedRectangle(cornerRadius: 17))
+                            .overlay(RoundedRectangle(cornerRadius: 17)
+                                .strokeBorder(Theme.acid.opacity(0.2), lineWidth: 0.8))
                         }
-                        Spacer().frame(height: 6)
-                        ThinProgress(value: job.progress)
-                        Spacer().frame(height: 14)
+                        .buttonStyle(PressStyle())
+                        .padding(.top, 12)
+                    }
+
+                    HStack(spacing: 7) {
+                        StudioPill(title: "POST", symbol: "square")
+                        StudioPill(title: "REEL", symbol: "play.rectangle.fill", tint: Theme.red)
+                        StudioPill(title: "CAROUSEL", symbol: "square.stack.3d.up")
+                        StudioPill(title: "STORY", symbol: "circle.dashed", tint: Theme.electricBlue)
+                    }
+                    .padding(.top, 18)
+
+                    HStack(spacing: 0) {
+                        StudioMetric(value: "05", label: "Content types", symbol: "square.grid.2x2")
+                        StudioMetric(value: "01", label: "Preview flow", symbol: "sparkles")
+                        StudioMetric(value: "HD", label: "Media detail", symbol: "viewfinder")
+                    }
+                    .padding(.vertical, 20)
+
+                    let active = downloads.jobs.filter { $0.isActive }
+                    if !active.isEmpty {
+                        StudioPanel(padding: 16) {
+                            VStack(alignment: .leading, spacing: 14) {
+                                HStack {
+                                    StudioEyebrow(text: "LIVE TRANSFERS", color: Theme.electricBlue)
+                                    Spacer()
+                                    StudioPill(title: "\(active.count) ACTIVE",
+                                               symbol: "arrow.down.circle.fill",
+                                               tint: Theme.electricBlue)
+                                }
+                                ForEach(active) { job in
+                                    VStack(alignment: .leading, spacing: 7) {
+                                        HStack(spacing: 10) {
+                                            Image(systemName: "arrow.down.doc")
+                                                .foregroundColor(Theme.acid)
+                                            Text(job.title)
+                                                .font(.system(size: 13, weight: .semibold))
+                                                .foregroundColor(Theme.text)
+                                                .lineLimit(1)
+                                            Spacer()
+                                            Text(job.progress >= 0
+                                                 ? "\(Int((job.progress * 100).rounded()))%" : "…")
+                                                .font(.system(size: 12, weight: .bold, design: .rounded))
+                                                .monospacedDigit()
+                                                .foregroundColor(Theme.acid)
+                                        }
+                                        ThinProgress(value: job.progress)
+                                    }
+                                }
+                            }
+                        }
+                        .padding(.bottom, 12)
                     }
                 }
+                .padding(.horizontal, Theme.margin)
+                .padding(.top, 22)
+                .padding(.bottom, Theme.dockInset + 28)
             }
-            .padding(.horizontal, Theme.margin)
-            .padding(.top, 18)
-            .padding(.bottom, Theme.pageBottom)
         }
-        .background(Theme.bg)
         .onAppear { checkClipboard() }
         .onChange(of: scenePhase) { phase in
             if phase == .active { checkClipboard() }

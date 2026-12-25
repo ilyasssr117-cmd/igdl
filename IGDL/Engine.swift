@@ -11,14 +11,7 @@ final class Engine {
     /// Harvested Relay queries: name -> (docId, variables).
     private(set) var harvested: [String: (String, [String: Any])] = [:]
     private(set) var lsd: String = ""
-    private var handshakeDone = false
-    private(set) var gated = false
-    private(set) var expectedItems = 0
-
-    private func setGated() { lock.lock(); gated = true; lock.unlock() }
-    private func noteExpected(_ n: Int) {
-        lock.lock(); expectedItems = max(expectedItems, n); lock.unlock()
-    }
+    private var handshakeTask: Task<Void, Never>?
     func harvestedSnapshot() -> [String: (String, [String: Any])] {
         lock.lock(); defer { lock.unlock() }
         return harvested
@@ -88,14 +81,29 @@ final class Engine {
 
     func ensureSession() async {
         lock.lock()
-        let done = handshakeDone || (!lsd.isEmpty && router.csrf != nil)
-        if !done { handshakeDone = true }
-        lock.unlock()
-        if done { return }
-        if let page = try? await router.fetch(
-            "handshake", "https://www.instagram.com/", kind: "page") {
-            harvestPreloaders(page)
+        if !lsd.isEmpty {
+            lock.unlock()
+            return
         }
+        let task: Task<Void, Never>
+        if let existing = handshakeTask {
+            task = existing
+        } else {
+            let created = Task { [weak self] in
+                guard let self else { return }
+                if let page = try? await self.router.fetch(
+                    "handshake", "https://www.instagram.com/", kind: "page") {
+                    self.harvestPreloaders(page)
+                }
+                self.lock.lock()
+                self.handshakeTask = nil
+                self.lock.unlock()
+            }
+            handshakeTask = created
+            task = created
+        }
+        lock.unlock()
+        await task.value
     }
 
     func graphqlPost(
@@ -105,8 +113,11 @@ final class Engine {
     ) async throws -> [String: Any] {
         await ensureSession()
         lock.lock()
-        let token = lsd.isEmpty ? "a" : lsd
+        let token = lsd
         lock.unlock()
+        guard !token.isEmpty else {
+            throw IgdlError("Instagram session could not be initialized. Try again.")
+        }
         let varsData = (try? JSONSerialization.data(withJSONObject: variables)) ?? Data()
         let form: [String: String] = [
             "av": "0",
@@ -146,18 +157,19 @@ final class Engine {
 
     // MARK: - Surfaces
 
-    private func polarisPage(_ shortcode: String, hint: MediaCategory) async throws -> [MediaItem] {
+    private func polarisPage(_ shortcode: String, hint: MediaCategory,
+                             context: ResolveContext) async throws -> [MediaItem] {
         for path in ["/p/\(shortcode)/", "/reel/\(shortcode)/"] {
             let page = try await router.fetch(
                 "polaris_page", "https://www.instagram.com\(path)", kind: "page")
             harvestPreloaders(page)
-            noteExpected(expectedCarouselCount(page))
+            context.noteExpected(expectedCarouselCount(page))
             let items = itemsFromHtml(page, route: "polaris_page",
                                       targetCode: shortcode, hint: hint)
             if items.isEmpty
                 && !page.contains("if_not_gated_logged_out")
                 && (page.contains("ruling") || page.contains("gated")) {
-                setGated()
+                context.markGated()
             }
             if !items.isEmpty { return items }
         }
@@ -223,13 +235,14 @@ final class Engine {
         return []
     }
 
-    private func embed(_ shortcode: String, captioned: Bool, hint: MediaCategory) async throws -> [MediaItem] {
+    private func embed(_ shortcode: String, captioned: Bool, hint: MediaCategory,
+                       context: ResolveContext) async throws -> [MediaItem] {
         let route = captioned ? "embed_captioned" : "embed"
         let page = try await router.fetch(
             route,
             "https://www.instagram.com/p/\(shortcode)/embed/\(captioned ? "captioned/" : "")",
             kind: "page")
-        noteExpected(expectedCarouselCount(page))
+        context.noteExpected(expectedCarouselCount(page))
         return itemsFromHtml(page, route: route, targetCode: shortcode, hint: hint)
     }
 
@@ -543,17 +556,16 @@ final class Engine {
         guard validShortcode(shortcode) else {
             throw IgdlError("Invalid link.")
         }
-        lock.lock()
-        gated = false
-        expectedItems = 0
-        lock.unlock()
-
+        // Expected carousel counts and login-wall state belong to this
+        // resolve operation, not the shared Engine instance. Concurrent
+        // previews can no longer contaminate each other's result.
+        let context = ResolveContext()
         let surfaces: [(String, () async throws -> [MediaItem])] = [
-            ("polaris_page", { try await self.polarisPage(shortcode, hint: hint) }),
+            ("polaris_page", { try await self.polarisPage(shortcode, hint: hint, context: context) }),
             ("graphql", { try await self.graphqlSurface(shortcode, hint: hint) }),
-            ("embed_captioned", { try await self.embed(shortcode, captioned: true, hint: hint) }),
+            ("embed_captioned", { try await self.embed(shortcode, captioned: true, hint: hint, context: context) }),
             ("media_api", { try await self.mediaApi(shortcode, hint: hint) }),
-            ("embed", { try await self.embed(shortcode, captioned: false, hint: hint) }),
+            ("embed", { try await self.embed(shortcode, captioned: false, hint: hint, context: context) }),
             ("savefrom", { try await self.savefrom(shortcode, hint: hint) }),
             ("interapi", { try await self.interapi(shortcode, hint: hint) }),
             ("indown", {
@@ -589,11 +601,11 @@ final class Engine {
                             : !items.isEmpty
                         self.router.mark(route, useful)
                         race.absorb(route: route, items: items,
-                                    expectedHint: expectVideo ? 1 : self.expectedItems)
+                                    expectedHint: expectVideo ? 1 : context.expectedItems)
                     } catch {
                         self.router.mark(route, false)
                         race.absorb(route: route, items: [],
-                                    expectedHint: expectVideo ? 1 : self.expectedItems)
+                                    expectedHint: expectVideo ? 1 : context.expectedItems)
                     }
                 }
             }
@@ -609,13 +621,15 @@ final class Engine {
             let ours = items.filter {
                 $0.shortcode.isEmpty || $0.shortcode == shortcode
             }
-            return expectVideo ? ours.filter { $0.isVideo } : ours
+            let metadataProvedReel = ours.contains {
+                $0.isVideo && $0.category == .reels
+            }
+            return (expectVideo || metadataProvedReel)
+                ? ours.filter { $0.isVideo } : ours
         }
-        lock.lock()
         let expected = expectVideo ? max(1, minItems)
-            : max(race.expected, expectedItems)
-        let wasGated = gated
-        lock.unlock()
+            : max(race.expected, context.expectedItems)
+        let wasGated = context.gated
 
         var auth = usable(merged).filter { Self.authoritative.contains($0.route) }
         if auth.count >= expected && !auth.isEmpty {
@@ -626,10 +640,7 @@ final class Engine {
         var all = merged
         if usable(all).isEmpty && !expectVideo {
             if let items = try? await ogMeta(shortcode, hint: hint) {
-                var seen = Set(all.map { $0.key })
-                for item in items where seen.insert(item.key).inserted {
-                    all.append(item)
-                }
+                all = uniqueMediaItems(all + items)
             }
         }
         auth = usable(all).filter { Self.authoritative.contains($0.route) }
@@ -642,6 +653,36 @@ final class Engine {
     }
 }
 
+/// Per-operation extraction metadata. A shared Engine can resolve
+/// several previews at once, so this state must never be global.
+private final class ResolveContext {
+    private let lock = NSLock()
+    private var expectedStorage = 0
+    private var gatedStorage = false
+
+    var expectedItems: Int {
+        lock.lock(); defer { lock.unlock() }
+        return expectedStorage
+    }
+
+    var gated: Bool {
+        lock.lock(); defer { lock.unlock() }
+        return gatedStorage
+    }
+
+    func noteExpected(_ count: Int) {
+        lock.lock()
+        expectedStorage = max(expectedStorage, count)
+        lock.unlock()
+    }
+
+    func markGated() {
+        lock.lock()
+        gatedStorage = true
+        lock.unlock()
+    }
+}
+
 /// Thread-safe race bookkeeping: merge, authoritative finish,
 /// embed grace timer, exactly-once continuation resume.
 private final class RaceState {
@@ -649,7 +690,6 @@ private final class RaceState {
     private var continuation: CheckedContinuation<[MediaItem], Never>?
     private var finished = false
     private var merged: [MediaItem] = []
-    private var seenKeys = Set<String>()
     private var pending: Int
     private var graceStarted = false
     private let expectVideo: Bool
@@ -693,38 +733,23 @@ private final class RaceState {
         lock.lock()
         if finished { lock.unlock(); return }
         expected = max(expected, expectedHint)
-        for item in items {
-            if seenKeys.insert(item.key).inserted {
-                merged.append(item)
-            } else if let i = merged.firstIndex(where: { $0.key == item.key }) {
-                // Same file from two surfaces: metadata-proved
-                // category wins over a hint-stamped copy, whichever
-                // arrived first. Never downgrade.
-                merged[i].category = merged[i].category.merged(with: item.category)
-                if merged[i].productType.isEmpty {
-                    merged[i].productType = item.productType
-                }
-                if merged[i].thumbUrl.isEmpty { merged[i].thumbUrl = item.thumbUrl }
-                if merged[i].username.isEmpty { merged[i].username = item.username }
-            }
-        }
+        // Normalize the complete snapshot together: a Reel discovered
+        // by a later surface removes a poster-only copy already received
+        // from an earlier source, and alternate CDN URLs collapse.
+        merged = uniqueMediaItems(merged + items)
         pending -= 1
         let complete = usableCount >= expected && usableCount > 0
         let authoritative = Engine.authoritativeRoutes.contains(route)
-        // A hint-stamped video is not proof: give metadata sources time.
-        let proved = merged.allSatisfy {
-            !$0.isVideo || $0.category != .posts || !$0.productType.isEmpty }
-        if complete && authoritative && (proved || pending <= 0) {
-            lock.unlock()
-            finish()
-            return
-        }
-        if complete && !graceStarted {
+        // An authoritative complete answer gets a short merge window so a
+        // second surface can contribute stronger Reel metadata / carousel
+        // children. Never wait for every optional mirror service: several
+        // mirrors may stall while the official page has already succeeded.
+        if complete && authoritative && !graceStarted {
             graceStarted = true
             startGrace = true
         }
         let drained = pending <= 0
-        let graceNanos: UInt64 = proved ? 3_000_000_000 : 6_000_000_000
+        let graceNanos: UInt64 = 1_800_000_000
         lock.unlock()
         if startGrace {
             Task { [weak self] in
@@ -750,7 +775,8 @@ extension Engine {
     static func dropPoster(_ items: [MediaItem], expected: Int,
                            expectVideo: Bool) -> [MediaItem] {
         let videos = items.filter { $0.isVideo }
-        if expectVideo {
+        let metadataProvedReel = videos.contains { $0.category == .reels }
+        if expectVideo || metadataProvedReel {
             // One reel is one video: if surfaces disagreed, keep
             // the most authoritative route's copy, never two pages.
             if expected <= 1 && videos.count > 1 {

@@ -1,9 +1,8 @@
 import SwiftUI
 
-/// Profile tab — the original richer design: profile card with
-/// gradient-ring avatar, stats, bio, 2x2 actions, bulk download,
-/// Posts/Reels grid. Only the excess text is gone.
-/// Tapping a post opens a preview, never a download.
+/// Creator workspace: profile intelligence, clear Posts/Reels
+/// separation, batch controls and a swipeable preview. Tapping
+/// a grid item opens the preview; it never starts a download.
 struct ProfileView: View {
     @ObservedObject private var state = AppState.shared
     @State private var field = ""
@@ -32,48 +31,67 @@ struct ProfileView: View {
     /// found in the timeline, deduped — never empty when the
     /// timeline contained reels.
     private var grid: [GridPost] {
+        // Only metadata-proved clips are excluded from Posts. A feed
+        // video without clips/igtv/_reel evidence remains a Post.
+        let uniquePosts = uniqueGridPosts(posts)
         if gridTab == .posts {
-            // Once the reels tab is known, its shortcodes leave
-            // Posts even if the timeline node lacked product_type.
-            let reelCodes = Set((reels ?? []).map { $0.shortcode })
-            return posts.filter { !$0.isClip && !reelCodes.contains($0.shortcode) }
+            let reelCodes = Set((reels ?? []).filter(\.isClip).map(\.shortcode))
+            return uniquePosts.filter { !$0.isClip && !reelCodes.contains($0.shortcode) }
         }
-        var seen = Set<String>()
-        var merged: [GridPost] = []
-        for post in (reels ?? []) + posts.filter({ $0.isClip })
-        where seen.insert(post.shortcode).inserted {
-            merged.append(post)
-        }
-        return merged
+        return uniqueGridPosts((reels ?? []).filter(\.isClip)
+                               + uniquePosts.filter(\.isClip))
     }
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
-                Text("Profile").largeTitleStyle()
-                Spacer().frame(height: 20)
+                HStack {
+                    StudioMark(compact: true)
+                    Spacer()
+                    StudioPill(title: "CREATOR SCAN", symbol: "viewfinder")
+                }
+                .padding(.bottom, 28)
+                StudioEyebrow(text: "CREATOR INTELLIGENCE")
+                Text("Explore a\nprofile.")
+                    .font(.system(size: 37, weight: .black, design: .rounded))
+                    .tracking(-1.5)
+                    .foregroundColor(Theme.text)
+                    .padding(.top, 9)
+                Text("Posts, clips and story collections — organized into one clean view.")
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundColor(Theme.sub)
+                    .lineSpacing(3)
+                    .padding(.top, 7)
+                    .padding(.bottom, 20)
 
-                // Dart search row: fill radius 18, padding
-                // 16/6/6/6, field 16, Open SoftButton inside.
-                HStack(spacing: 8) {
-                    TextField("@username", text: $field)
-                        .foregroundColor(Theme.text)
-                        .font(.system(size: 16))
-                        .autocorrectionDisabled()
-                        .textInputAutocapitalization(.never)
-                        .submitLabel(.search)
-                        .onSubmit { load() }
-                    SoftButton(label: loading ? "…" : "Open",
-                               enabled: !loading, expand: false) {
-                        load()
+                StudioPanel(padding: 12, radius: 21) {
+                    HStack(spacing: 9) {
+                        Image(systemName: "at")
+                            .font(.system(size: 17, weight: .bold))
+                            .foregroundColor(Theme.acid)
+                            .frame(width: 38, height: 42)
+                            .background(Theme.acid.opacity(0.09),
+                                        in: RoundedRectangle(cornerRadius: 12))
+                        TextField("Enter Instagram username", text: $field)
+                            .foregroundColor(Theme.text)
+                            .font(.system(size: 15, weight: .medium))
+                            .autocorrectionDisabled()
+                            .textInputAutocapitalization(.never)
+                            .submitLabel(.search)
+                            .onSubmit { load() }
+                        Button { load() } label: {
+                            Image(systemName: loading ? "hourglass" : "arrow.right")
+                                .font(.system(size: 16, weight: .black))
+                                .foregroundColor(.black)
+                                .frame(width: 44, height: 42)
+                                .background(Theme.acid,
+                                            in: RoundedRectangle(cornerRadius: 12))
+                        }
+                        .buttonStyle(PressStyle())
+                        .disabled(loading)
+                        .accessibilityLabel("Open profile")
                     }
                 }
-                .padding(.leading, 16)
-                .padding(.trailing, 6)
-                .padding(.vertical, 6)
-                .background(Theme.fill)
-                .clipShape(RoundedRectangle(cornerRadius: Theme.radiusCard,
-                                            style: .continuous))
 
                 if let info {
                     Spacer().frame(height: 22)
@@ -151,7 +169,7 @@ struct ProfileView: View {
             .padding(.top, 18)
             .padding(.bottom, Theme.pageBottom)
         }
-        .background(Theme.bg)
+        .background { StudioBackdrop() }
         .onChange(of: state.pendingProfile) { pending in
             guard let pending, !pending.isEmpty else { return }
             state.pendingProfile = nil
@@ -169,7 +187,8 @@ struct ProfileView: View {
     // MARK: - Pieces
 
     private func profileCard(_ info: ProfileInfo) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
+        StudioPanel(padding: 18, radius: 24) {
+          VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 14) {
                 Button { openPhoto(info) } label: {
                     RemoteImage(candidates: info.picCandidates, maxPixel: 600)
@@ -217,20 +236,18 @@ struct ProfileView: View {
             if !info.bio.isEmpty {
                 Spacer().frame(height: 14)
                 Text(info.bio)
-                    .font(.system(size: 15))
+                    .font(.system(size: 14, weight: .medium))
                     .foregroundColor(Theme.text.opacity(0.85))
                     .fixedSize(horizontal: false, vertical: true)
             }
+          }
         }
-        .padding(18)
-        .background(Theme.surface)
-        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
     }
 
     private func stat(_ value: Int, _ label: String) -> some View {
         VStack(spacing: 2) {
             Text(fmtCount(value))
-                .font(.system(size: 20, weight: .bold))
+                .font(.system(size: 21, weight: .black, design: .rounded))
                 .foregroundColor(Theme.text)
             Text(label)
                 .font(.system(size: 14))
@@ -263,8 +280,13 @@ struct ProfileView: View {
     }
 
     private func bulkSection(_ info: ProfileInfo) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            SectionTitle(text: "Bulk download")
+        StudioPanel(padding: 16, radius: 22) {
+          VStack(alignment: .leading, spacing: 0) {
+            StudioEyebrow(text: "BATCH OPERATIONS")
+            Text("Bulk download")
+                .font(.system(size: 19, weight: .bold, design: .rounded))
+                .foregroundColor(Theme.text)
+                .padding(.top, 6)
             Spacer().frame(height: 12)
             Segments(values: BulkMode.allCases, selected: $mode,
                      labelOf: { $0.label })
@@ -273,10 +295,11 @@ struct ProfileView: View {
                 Text(progress).captionStyle()
             }
             Spacer().frame(height: 12)
-            RedButton(label: working ? "Working…" : "Download all",
-                      icon: "arrow.down.circle.fill", busy: working) {
+            StudioActionButton(title: working ? "Preparing collection" : "Download collection",
+                               symbol: "arrow.down.to.line", busy: working) {
                 bulk(info)
             }
+          }
         }
     }
 
@@ -327,6 +350,8 @@ struct ProfileView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(PressStyle())
+        .accessibilityLabel("\(post.isClip ? "Reel" : (post.isCarousel ? "Carousel" : (post.isVideo ? "Video post" : "Photo post"))), @\(info.username)")
+        .accessibilityHint("Opens media preview. Long press to select.")
         .onLongPressGesture(minimumDuration: 0.45) {
             suppressTapUntil = Date().addingTimeInterval(0.6)
             hapticLight()
@@ -346,7 +371,11 @@ struct ProfileView: View {
         }
         // Same account already open: re-searching only pressures
         // Instagram's rate limit and throws away the loaded grid.
-        if let info, info.username.lowercased() == username.lowercased() {
+        let normalizedUsername = username.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "@", with: "")
+            .lowercased()
+        if let info, info.username.lowercased() == normalizedUsername {
+            field = info.username
             return
         }
         guard !loading else { return }
@@ -383,8 +412,7 @@ struct ProfileView: View {
         Task {
             let next = await state.engine.nextPage(info, cursor: cursor)
             guard loadId == request else { return }
-            let known = Set(posts.map { $0.shortcode })
-            posts += next.posts.filter { !known.contains($0.shortcode) }
+            posts = uniqueGridPosts(posts + next.posts)
             cursor = next.cursor
             hasNext = next.hasNext
             loading = false
@@ -399,7 +427,9 @@ struct ProfileView: View {
         Task {
             let result = await state.engine.loadReels(info)
             guard loadId == request else { return }
-            reels = result.isEmpty ? nil : result
+            // Cache even an empty result: switching tabs must not repeat
+            // the same username request over and over.
+            reels = uniqueGridPosts(result)
             ImageLoader.shared.prefetch(
                 (reels ?? []).map { $0.thumbUrl }, maxPixel: 500)
             loading = false
@@ -591,14 +621,13 @@ struct ProfileView: View {
         let bulkMode = mode
         Task {
             progress = "Collecting…"
-            var all = posts
+            var all = uniqueGridPosts(posts)
             var nextCursor = cursor
             var more = hasNext
             while more {
                 let next = await state.engine.nextPage(info, cursor: nextCursor)
                 if next.posts.isEmpty { break }
-                let known = Set(all.map { $0.shortcode })
-                all += next.posts.filter { !known.contains($0.shortcode) }
+                all = uniqueGridPosts(all + next.posts)
                 nextCursor = next.cursor
                 more = next.hasNext
                 progress = "Collecting… \(all.count)"
@@ -614,25 +643,7 @@ struct ProfileView: View {
                 // Merge by shortcode, reels copy upgrades the
                 // timeline copy. The old filter dropped the
                 // reels version, so bulk saved reels as posts.
-                var indexByCode: [String: Int] = [:]
-                for (i, post) in all.enumerated() {
-                    indexByCode[post.shortcode] = i
-                }
-                for reel in loadedReels {
-                    if let i = indexByCode[reel.shortcode] {
-                        all[i].isClip = true
-                        all[i].isVideo = true
-                        if !reel.directItems.isEmpty {
-                            all[i].directItems = reel.directItems
-                        }
-                        if all[i].thumbUrl.isEmpty {
-                            all[i].thumbUrl = reel.thumbUrl
-                        }
-                    } else {
-                        indexByCode[reel.shortcode] = all.count
-                        all.append(reel)
-                    }
-                }
+                all = uniqueGridPosts(all + loadedReels)
                 let codes = Set(loadedReels.map { $0.shortcode })
                 let user = info.username
                 Task.detached(priority: .utility) {

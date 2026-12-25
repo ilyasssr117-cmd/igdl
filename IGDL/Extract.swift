@@ -126,12 +126,19 @@ func collectMedia(_ node: Any?, into out: inout [MediaItem],
     func add(_ kind: MediaKind, _ url: String, width: Int = 0, height: Int = 0,
              thumb: String = "") {
         if url.isEmpty { return }
+        // For a proven reel the display_url is a poster, not a second
+        // downloadable asset. Keep it only on the video's thumbUrl.
+        guard !(nodeCategory == .reels && kind == .picture) else { return }
         let item = MediaItem(
             kind: kind, url: url, shortcode: shortcode, mediaId: mediaId,
             username: username, thumbUrl: thumb, width: width, height: height,
             route: route, takenAt: takenAt, productType: productType,
             category: nodeCategory)
-        if seen.insert(item.key).inserted { out.append(item) }
+        if seen.insert(item.key).inserted {
+            out.append(item)
+        } else if let index = out.firstIndex(where: { $0.key == item.key }) {
+            out[index] = out[index].merging(item)
+        }
     }
 
     if typename == "GraphSidecar" || mediaType == 8 {
@@ -182,6 +189,10 @@ func collectMedia(_ node: Any?, into out: inout [MediaItem],
         }
         return
     }
+
+    // A reel node with no playable video is incomplete, not a photo post.
+    // Do not let its poster leak into the Posts collection.
+    if nodeCategory == .reels { return }
 
     let isPicture = typename == "GraphImage" || mediaType == 1
         || node["display_url"] != nil || node["image_versions2"] != nil
@@ -310,11 +321,23 @@ func rawVideoUrl(_ page: String) -> String {
 
 /// All media in a post/profile/story page, with the raw-CDN mining
 /// fallback for carousel slides (feed-photo paths t51.*-15 only).
+private func pageHasExplicitReelEvidence(_ page: String) -> Bool {
+    let cleaned = cleanEscaped(page)
+    return cleaned.firstRegexMatch(
+        "\"product_type\"\\s*:\\s*\"(?:clips|igtv)\""
+    ) != nil || cleaned.firstRegexMatch(
+        "\"_reel\"\\s*:\\s*true"
+    ) != nil
+}
+
 func itemsFromHtml(_ page: String, route: String = "",
                    targetCode: String = "",
                    hint: MediaCategory = .posts) -> [MediaItem] {
     var items: [MediaItem] = []
     var seen = Set<String>()
+    // A reel URL or explicit payload metadata is authoritative. Its
+    // poster may be shown as a thumbnail, but must never become a page.
+    let reelSource = hint == .reels || pageHasExplicitReelEvidence(page)
     for blob in extractJsonBlobs(page) {
         collectMedia(blob, into: &items, seen: &seen, route: route, hint: hint)
     }
@@ -335,7 +358,7 @@ func itemsFromHtml(_ page: String, route: String = "",
         }
     }
 
-    if items.isEmpty {
+    if items.isEmpty && !reelSource {
         let cleaned = cleanEscaped(page)
         var best: [String: (Int, String)] = [:]
         for m in cleaned.regexMatches("https://[^\\s\"<>]+?\\.jpg(?:\\?[^\\s\"<>]*)?") {
@@ -363,7 +386,7 @@ func itemsFromHtml(_ page: String, route: String = "",
         }
     }
 
-    if items.isEmpty {
+    if items.isEmpty && !reelSource {
         let cleaned = cleanEscaped(page)
         if let m = cleaned.firstRegexMatch(
             "\"display_url\"\\s*:\\s*\"(https://[^\"]+)\""),
@@ -374,52 +397,101 @@ func itemsFromHtml(_ page: String, route: String = "",
                                    route: route, category: hint))
         }
     }
-    return items
+    return uniqueMediaItems(items)
 }
 
-func parseUsername(_ text: String) -> String? {
-    var t = text.trimmingCharacters(in: .whitespacesAndNewlines)
-    if let m = t.firstRegexMatch("instagram\\.com/([A-Za-z0-9._]+)"),
-       let name = t.group(m, 1) {
-        t = name
-    } else if t.hasPrefix("@") {
-        t = String(t.dropFirst())
+/// Parse only real Instagram hosts. Regex substring matching accepted inputs
+/// such as `instagram.com.evil.example/...` as Instagram links.
+private func instagramComponents(_ text: String) -> URLComponents? {
+    let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return nil }
+    let candidate: String
+    if trimmed.contains("://") {
+        candidate = trimmed
+    } else if trimmed.hasPrefix("instagram.com/")
+                || trimmed.hasPrefix("www.instagram.com/")
+                || trimmed.hasPrefix("m.instagram.com/") {
+        candidate = "https://\(trimmed)"
+    } else {
+        return nil
     }
+    guard let components = URLComponents(string: candidate),
+          let host = components.host?.lowercased(),
+          host == "instagram.com" || host.hasSuffix(".instagram.com") else {
+        return nil
+    }
+    return components
+}
+
+private func instagramPathSegments(_ text: String) -> [String]? {
+    guard let components = instagramComponents(text) else { return nil }
+    return components.path.split(separator: "/").map(String.init)
+}
+
+private func validUsername(_ value: String) -> String? {
     let reserved: Set<String> = ["p", "reel", "reels", "tv", "stories",
                                  "explore", "accounts", "share", "direct",
                                  "about", "developer"]
-    if reserved.contains(t.lowercased()) { return nil }
-    return t.range(of: "^[A-Za-z0-9._]{1,30}$",
-                   options: .regularExpression) != nil ? t : nil
+    guard !reserved.contains(value.lowercased()),
+          value.range(of: "^[A-Za-z0-9._]{1,30}$",
+                      options: .regularExpression) != nil else { return nil }
+    return value
+}
+
+func parseUsername(_ text: String) -> String? {
+    let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    if trimmed.hasPrefix("@") {
+        return validUsername(String(trimmed.dropFirst()))
+    }
+    if let segments = instagramPathSegments(trimmed),
+       segments.count == 1 {
+        return validUsername(segments[0])
+    }
+    // Bare username is accepted; strings containing a slash or URL scheme
+    // must pass host validation above.
+    if !trimmed.contains("/") && !trimmed.contains("://") {
+        return validUsername(trimmed)
+    }
+    return nil
 }
 
 func parseShortcode(_ text: String) -> String? {
-    let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard let m = t.firstRegexMatch(
-        "instagram\\.com/(?:p|reel|reels|tv)/([A-Za-z0-9_-]+)"),
-        let code = t.group(m, 1), validShortcode(code) else { return nil }
-    return code
+    guard let segments = instagramPathSegments(text), segments.count >= 2,
+          ["p", "reel", "reels", "tv"].contains(segments[0].lowercased()),
+          validShortcode(segments[1]) else { return nil }
+    return segments[1]
 }
 
 func isReelUrl(_ text: String) -> Bool {
-    text.firstRegexMatch("instagram\\.com/(?:reel|reels|tv)/") != nil
+    guard let segments = instagramPathSegments(text), !segments.isEmpty else {
+        return false
+    }
+    return ["reel", "reels", "tv"].contains(segments[0].lowercased())
 }
 
-enum LinkKind {
+enum LinkKind: Equatable {
     case post, profile, story, highlight, unknown
 }
 
 func classifyLink(_ text: String) -> (kind: LinkKind, value: String) {
     let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
-    if let m = t.firstRegexMatch("instagram\\.com/stories/highlights/(\\d+)"),
-       let id = t.group(m, 1) {
-        return (.highlight, id)
+    if let segments = instagramPathSegments(t) {
+        if segments.count >= 3,
+           segments[0].lowercased() == "stories",
+           segments[1].lowercased() == "highlights",
+           segments[2].range(of: "^[0-9]+$", options: .regularExpression) != nil {
+            return (.highlight, segments[2])
+        }
+        if segments.count >= 2, segments[0].lowercased() == "stories",
+           let username = validUsername(segments[1]) {
+            return (.story, username)
+        }
+        if let code = parseShortcode(t) { return (.post, code) }
+        if segments.count == 1, let username = validUsername(segments[0]) {
+            return (.profile, username)
+        }
+        return (.unknown, "")
     }
-    if let m = t.firstRegexMatch("instagram\\.com/stories/([A-Za-z0-9._]+)"),
-       let name = t.group(m, 1) {
-        return (.story, name)
-    }
-    if let code = parseShortcode(t) { return (.post, code) }
     if let user = parseUsername(t) { return (.profile, user) }
     return (.unknown, "")
 }

@@ -1,15 +1,25 @@
 import SwiftUI
 import UIKit
 
-/// IGDL design system, copied value-for-value from the Flutter
-/// original (lib/theme.dart + lib/widgets.dart): matte black,
-/// signal red, layered surfaces, Liquid Glass only on the
-/// control layer (dock, bars, toast, over-media buttons).
+/// IGDL Media Studio design tokens: ink surfaces, signal-red
+/// brand identity and an electric-lime action accent. Dynamic
+/// colors preserve contrast in both system appearances.
 /// Light values are Dart's too; the Dark toggle drives the
 /// trait collection, so dynamic colors follow it.
 enum Theme {
-    static let red = Color(red: 1.0, green: 0x1E / 255, blue: 0x3C / 255)
-    static let redDark = Color(red: 0xD9 / 255, green: 0x04 / 255, blue: 0x29 / 255)
+    static let red = Color(red: 1.0, green: 0x2F / 255, blue: 0x55 / 255)
+    static let redDark = Color(red: 0xD9 / 255, green: 0x04 / 255, blue: 0x35 / 255)
+    /// Signature studio accent: electric lime against the ink canvas.
+    static let acid = Color(UIColor { trait in
+        trait.userInterfaceStyle == .dark
+            ? UIColor(red: 0.78, green: 1.0, blue: 0.34, alpha: 1)
+            : UIColor(red: 0.25, green: 0.49, blue: 0.02, alpha: 1)
+    })
+    static let electricBlue = Color(UIColor { trait in
+        trait.userInterfaceStyle == .dark
+            ? UIColor(red: 0.34, green: 0.76, blue: 1.0, alpha: 1)
+            : UIColor(red: 0.05, green: 0.35, blue: 0.68, alpha: 1)
+    })
 
     private static func dyn(_ dark: (Int, Int, Int),
                             _ light: (Int, Int, Int)) -> Color {

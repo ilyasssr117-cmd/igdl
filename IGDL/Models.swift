@@ -69,9 +69,48 @@ struct MediaItem: Identifiable, Hashable {
         return isVideo ? "mp4" : "jpg"
     }
 
-    /// Dedupe key: same CDN path = same file, whatever the signature.
+    /// Stable media identity. Instagram frequently returns the same
+    /// media object through different CDN renditions/hosts; `mediaId`
+    /// survives those URL changes. Carousel children have their own IDs,
+    /// so slides remain independent. If a source omitted a media ID,
+    /// use the URL path without volatile query signatures.
     var key: String {
-        "\(kind.rawValue):\(URL(string: url)?.path ?? url)"
+        // A Reel is one playable video for one shortcode. Some sources
+        // return several signed CDN URLs for that same video; they are
+        // renditions, not separate carousel pages.
+        if isVideo && category == .reels && !shortcode.isEmpty {
+            return "reel:\(shortcode)"
+        }
+        let stableID = mediaId.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !stableID.isEmpty && stableID != shortcode {
+            return "media:\(stableID)"
+        }
+        let path = URL(string: url)?.path ?? url
+        return "\(kind.rawValue):\(path)"
+    }
+
+    /// Prefer the strongest metadata while keeping the first stable URL.
+    /// This is used when multiple Instagram surfaces describe one item.
+    func merging(_ other: MediaItem) -> MediaItem {
+        var result = self
+        if result.url.isEmpty { result.url = other.url }
+        if result.thumbUrl.isEmpty { result.thumbUrl = other.thumbUrl }
+        if result.mediaId.isEmpty { result.mediaId = other.mediaId }
+        if result.shortcode.isEmpty { result.shortcode = other.shortcode }
+        if result.username.isEmpty { result.username = other.username }
+        if result.route.isEmpty { result.route = other.route }
+        if result.productType.isEmpty { result.productType = other.productType }
+        if result.width == 0 { result.width = other.width }
+        if result.height == 0 { result.height = other.height }
+        if result.takenAt == 0 { result.takenAt = other.takenAt }
+        result.category = result.category.merged(with: other.category)
+        // Prefer a playable video URL over a poster if two imperfect
+        // sources happened to report the same media identity.
+        if other.isVideo && !result.isVideo {
+            result.kind = .video
+            result.url = other.url
+        }
+        return result
     }
 
     func with(username: String? = nil, shortcode: String? = nil,
@@ -158,6 +197,69 @@ struct GridPost: Identifiable {
         !directItems.isEmpty && !isCarousel
             && directItems.contains { $0.isVideo == isVideo }
     }
+
+    /// Metadata from the reels surface is stronger than a bare timeline
+    /// video flag. Merge rather than append so the same shortcode never
+    /// becomes two grid cells or two bulk-download jobs.
+    func merging(_ other: GridPost) -> GridPost {
+        var result = self
+        result.isVideo = result.isVideo || other.isVideo
+        result.isClip = result.isClip || other.isClip
+        result.isCarousel = result.isCarousel || other.isCarousel
+        if result.thumbUrl.isEmpty { result.thumbUrl = other.thumbUrl }
+        result.takenAt = max(result.takenAt, other.takenAt)
+        if result.directItems.isEmpty {
+            result.directItems = other.directItems
+        } else {
+            result.directItems = uniqueMediaItems(result.directItems + other.directItems)
+        }
+        return result
+    }
+}
+
+/// One canonical media merge path shared by extraction, preview and
+/// download preparation. Different carousel slides remain distinct
+/// because they have distinct media IDs (or distinct URL paths).
+func uniqueMediaItems(_ items: [MediaItem]) -> [MediaItem] {
+    // If any source proves a Reel video for a shortcode, a picture from
+    // another source with the same shortcode is its poster, not a slide.
+    let provenReels = Set(items.filter {
+        $0.isVideo && $0.category == .reels && !$0.shortcode.isEmpty
+    }.map(\.shortcode))
+    let normalized = items.compactMap { item -> MediaItem? in
+        guard provenReels.contains(item.shortcode) else { return item }
+        guard item.isVideo else { return nil }
+        return item.with(category: .reels)
+    }
+
+    var positions: [String: Int] = [:]
+    var result: [MediaItem] = []
+    for item in normalized {
+        let key = item.key
+        if let index = positions[key] {
+            result[index] = result[index].merging(item)
+        } else {
+            positions[key] = result.count
+            result.append(item)
+        }
+    }
+    return result
+}
+
+/// Merge paginated profile batches by shortcode while retaining any
+/// stronger media metadata that appears in a later surface.
+func uniqueGridPosts(_ posts: [GridPost]) -> [GridPost] {
+    var positions: [String: Int] = [:]
+    var result: [GridPost] = []
+    for post in posts where !post.shortcode.isEmpty {
+        if let index = positions[post.shortcode] {
+            result[index] = result[index].merging(post)
+        } else {
+            positions[post.shortcode] = result.count
+            result.append(post)
+        }
+    }
+    return result
 }
 
 enum BulkMode: String, CaseIterable {

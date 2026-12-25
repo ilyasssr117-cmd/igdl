@@ -68,12 +68,16 @@ struct PreviewView: View {
     init(request: PreviewRequest, isCurrent: Bool = true) {
         self.request = request
         self.isCurrent = isCurrent
-        // Direct previews render on frame one, no poster swap.
-        _items = State(initialValue: request.items.map {
+        // Normalize once before establishing the selected page. The old
+        // index was clamped against the unfiltered count, so removing
+        // duplicate CDN renditions could leave TabView pointing past the
+        // final real page.
+        let normalized = uniqueMediaItems(request.items.map {
             $0.with(category: request.category)
         })
+        _items = State(initialValue: normalized)
         _index = State(initialValue: min(
-            request.startIndex, max(0, request.items.count - 1)))
+            max(0, request.startIndex), max(0, normalized.count - 1)))
     }
     @State private var loading = false
     @State private var downloading = false
@@ -165,34 +169,34 @@ struct PreviewView: View {
     }
 
     private func load() async {
-        if true {
-            if items.isEmpty, !request.shortcode.isEmpty,
-               let cached = ResolvedCache.shared.get(request.shortcode) {
-                // Upgrade-only: a post opened from the reels tab
-                // downloads as a reel even if it was first
-                // resolved from the posts grid, and vice versa a
-                // metadata-proved reel is never downgraded.
-                items = cached.map { $0.with(category: request.category) }
+        guard isCurrent, !loading, items.isEmpty else { return }
+        loading = true
+        defer { loading = false }
+
+        if !request.shortcode.isEmpty,
+           let cached = ResolvedCache.shared.get(request.shortcode) {
+            let normalized = uniqueMediaItems(cached.map {
+                $0.with(category: request.category)
+            })
+            if !normalized.isEmpty {
+                items = normalized
+                return
             }
-            if items.isEmpty, let resolve = request.resolve {
-                loading = true
-                let resolved = await resolve()
-                guard !Task.isCancelled else { return }
-                loading = false
-                let tagged = resolved.map {
-                    $0.with(category: request.category)
-                }
-                if !request.shortcode.isEmpty && !tagged.isEmpty {
-                    ResolvedCache.shared.set(request.shortcode, tagged)
-                }
-                items = tagged
-                if items.isEmpty {
-                    ToastCenter.shared.show("Could not open this.")
-                    dismiss()
-                }
-            } else if !request.shortcode.isEmpty && !items.isEmpty {
-                ResolvedCache.shared.set(request.shortcode, items)
-            }
+        }
+
+        guard let resolve = request.resolve else { return }
+        let resolved = await resolve()
+        guard !Task.isCancelled else { return }
+        let tagged = uniqueMediaItems(resolved.map {
+            $0.with(category: request.category)
+        })
+        if !request.shortcode.isEmpty && !tagged.isEmpty {
+            ResolvedCache.shared.set(request.shortcode, tagged)
+        }
+        items = tagged
+        if items.isEmpty {
+            ToastCenter.shared.show("Could not open this.")
+            dismiss()
         }
     }
 
@@ -264,47 +268,95 @@ private struct ZoomableImage: View {
     @State private var lastScale: CGFloat = 1
     @State private var offset: CGSize = .zero
     @State private var lastOffset: CGSize = .zero
+    @State private var failed = false
 
     var body: some View {
-        ZStack {
-            RemoteImage(candidates: Array(candidates.reversed()),
-                        maxPixel: 800, contentMode: .fit)
-            if let image {
-                Image(uiImage: image)
-                    .resizable()
-                    .aspectRatio(contentMode: .fit)
-                    .scaleEffect(scale)
-                    .offset(offset)
-                    .gesture(
-                        MagnificationGesture()
-                            .onChanged { value in
-                                scale = min(max(lastScale * value, 1), maxScale)
-                            }
-                            .onEnded { _ in
+        GeometryReader { geometry in
+            ZStack {
+                Color.black
+                if let image {
+                    Image(uiImage: image)
+                        .resizable()
+                        .aspectRatio(contentMode: .fit)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .scaleEffect(scale)
+                        .offset(offset)
+                        .contentShape(Rectangle())
+                        .gesture(
+                            MagnificationGesture()
+                                .onChanged { value in
+                                    scale = min(max(lastScale * value, 1), maxScale)
+                                    offset = clamped(offset, in: geometry.size)
+                                }
+                                .onEnded { _ in
+                                    lastScale = scale
+                                    offset = clamped(offset, in: geometry.size)
+                                    lastOffset = offset
+                                })
+                        .simultaneousGesture(
+                            DragGesture(minimumDistance: 12)
+                                .onChanged { value in
+                                    guard scale > 1 else { return }
+                                    let proposed = CGSize(
+                                        width: lastOffset.width + value.translation.width,
+                                        height: lastOffset.height + value.translation.height)
+                                    offset = clamped(proposed, in: geometry.size)
+                                }
+                                .onEnded { _ in lastOffset = offset })
+                        .onTapGesture(count: 2) {
+                            withAnimation(.easeOut(duration: 0.2)) {
+                                scale = scale > 1 ? 1 : 2
                                 lastScale = scale
-                                if scale <= 1 { offset = .zero; lastOffset = .zero }
-                            })
-                    .simultaneousGesture(
-                        DragGesture(minimumDistance: 12)
-                            .onChanged { value in
-                                guard scale > 1 else { return }
-                                offset = CGSize(
-                                    width: lastOffset.width + value.translation.width,
-                                    height: lastOffset.height + value.translation.height)
+                                if scale == 1 {
+                                    offset = .zero
+                                    lastOffset = .zero
+                                } else {
+                                    offset = clamped(offset, in: geometry.size)
+                                    lastOffset = offset
+                                }
                             }
-                            .onEnded { _ in lastOffset = offset })
-                    .onTapGesture(count: 2) {
-                        withAnimation(.easeOut(duration: 0.2)) {
-                            scale = scale > 1 ? 1 : 2
-                            lastScale = scale
-                            if scale == 1 { offset = .zero; lastOffset = .zero }
                         }
+                } else if failed {
+                    VStack(spacing: 9) {
+                        Image(systemName: "photo.badge.exclamationmark")
+                            .font(.system(size: 30, weight: .light))
+                        Text("Image unavailable")
+                            .font(.system(size: 13, weight: .medium))
                     }
+                    .foregroundColor(.white.opacity(0.62))
+                } else {
+                    VStack(spacing: 10) {
+                        ProgressView().tint(.white)
+                        Text("Loading image")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundColor(.white.opacity(0.58))
+                    }
+                }
             }
+            .frame(width: geometry.size.width, height: geometry.size.height)
+            .clipped()
         }
         .task(id: candidates.joined(separator: "|")) {
-            image = await ImageLoader.shared.load(candidates, maxPixel: 2048)
+            image = nil
+            failed = false
+            scale = 1
+            lastScale = 1
+            offset = .zero
+            lastOffset = .zero
+            let loaded = await ImageLoader.shared.load(candidates, maxPixel: 2048)
+            guard !Task.isCancelled else { return }
+            image = loaded
+            failed = loaded == nil
         }
+        .accessibilityLabel("Image preview. Pinch to zoom and drag to move.")
+    }
+
+    private func clamped(_ value: CGSize, in size: CGSize) -> CGSize {
+        let horizontalLimit = max(0, size.width * (scale - 1) / 2)
+        let verticalLimit = max(0, size.height * (scale - 1) / 2)
+        return CGSize(
+            width: min(max(value.width, -horizontalLimit), horizontalLimit),
+            height: min(max(value.height, -verticalLimit), verticalLimit))
     }
 }
 
@@ -429,11 +481,6 @@ private struct VideoPage: View {
                 playing = false
             }
         }
-        .onChange(of: isCurrent) { current in
-            // Only the visible page plays; neighbours stay paused.
-            if current { player?.play() } else { player?.pause() }
-            playing = current && (player?.rate ?? 0) > 0
-        }
         .onDisappear {
             player?.pause()
             player?.replaceCurrentItem(with: nil)
@@ -448,25 +495,27 @@ private struct VideoPage: View {
 final class ResolvedCache {
     static let shared = ResolvedCache()
     private var store: [String: [MediaItem]] = [:]
+    private var accessOrder: [String] = []
     private let lock = NSLock()
+    private let capacity = 240
 
     func get(_ shortcode: String) -> [MediaItem]? {
         lock.lock(); defer { lock.unlock() }
-        return store[shortcode]
+        guard let items = store[shortcode] else { return nil }
+        accessOrder.removeAll { $0 == shortcode }
+        accessOrder.append(shortcode)
+        return items
     }
 
     func set(_ shortcode: String, _ items: [MediaItem]) {
         lock.lock(); defer { lock.unlock() }
-        if store.count > 200 { store.removeAll() }
-        // Upgrade-only merge with what is already cached.
-        if let existing = store[shortcode] {
-            store[shortcode] = items.map { item in
-                guard let old = existing.first(where: { $0.key == item.key })
-                else { return item }
-                return item.with(category: old.category)
-            }
-        } else {
-            store[shortcode] = items
+        let combined = (store[shortcode] ?? []) + items
+        store[shortcode] = uniqueMediaItems(combined)
+        accessOrder.removeAll { $0 == shortcode }
+        accessOrder.append(shortcode)
+        while store.count > capacity, let oldest = accessOrder.first {
+            accessOrder.removeFirst()
+            store.removeValue(forKey: oldest)
         }
     }
 }
@@ -600,11 +649,6 @@ struct LocalPreviewView: View {
             } else {
                 image = await Self.loadImage(file.url)
             }
-        }
-        .onChange(of: isCurrent) { current in
-            // Only the visible page plays; neighbours stay paused.
-            if current { player?.play() } else { player?.pause() }
-            playing = current && (player?.rate ?? 0) > 0
         }
         .onDisappear {
             player?.pause()

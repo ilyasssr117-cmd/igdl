@@ -5,8 +5,8 @@ enum IgdlTab: Int, CaseIterable {
 
     var label: String {
         switch self {
-        case .download: return "Download"
-        case .profile: return "Profile"
+        case .download: return "Studio"
+        case .profile: return "Creator"
         case .library: return "Library"
         case .settings: return "Settings"
         }
@@ -14,26 +14,20 @@ enum IgdlTab: Int, CaseIterable {
 
     var icon: String {
         switch self {
-        case .download: return "arrow.down.circle.fill"
-        case .profile: return "person.crop.circle.fill"
-        case .library: return "rectangle.stack.fill"
-        case .settings: return "gearshape.fill"
+        case .download: return "waveform.path"
+        case .profile: return "person.crop.square"
+        case .library: return "square.stack.3d.up.fill"
+        case .settings: return "slider.horizontal.3"
         }
     }
 }
 
-/// Floating Liquid Glass dock. Indicator follows the Flutter
-/// original: white 0.14 capsule with a red label.
-///
-/// One gesture for tap and drag, like Dart's onTapUp/onPan:
-/// touch down/up selects on release with no competing tap
-/// recognizer to wait for, drag moves the indicator with the
-/// finger and selection follows, release selects.
+/// Floating studio dock. Each destination is a real Button (VoiceOver,
+/// Switch Control and keyboard activation work without the old drag-only
+/// gesture). The moving capsule keeps the playful, custom visual identity.
 struct Dock: View {
     @Binding var tab: IgdlTab
     var libraryBadge: Int = 0
-    @State private var dragX: CGFloat?
-    @State private var hoverIndex: Int?
 
     private static let inactive = Color(red: 0x8E / 255, green: 0x8E / 255,
                                         blue: 0x93 / 255)
@@ -42,86 +36,60 @@ struct Dock: View {
         GeometryReader { geo in
             let count = CGFloat(IgdlTab.allCases.count)
             let slot = (geo.size.width - 10) / count
-            let activeIndex = hoverIndex ?? tab.rawValue
-            let indicatorX = dragX.map {
-                min(max($0 - slot / 2, 0), geo.size.width - 10 - slot)
-            } ?? CGFloat(activeIndex) * slot
-
-            ZStack(alignment: .topLeading) {
-                RoundedRectangle(cornerRadius: 23, style: .continuous)
-                    .fill(Color.white.opacity(0.14))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 23, style: .continuous)
-                            .strokeBorder(Color.white.opacity(0.28),
-                                          lineWidth: 0.5))
+            ZStack(alignment: .leading) {
+                RoundedRectangle(cornerRadius: 19, style: .continuous)
+                    .fill(Theme.acid.opacity(0.12))
+                    .overlay(RoundedRectangle(cornerRadius: 19, style: .continuous)
+                        .strokeBorder(Theme.acid.opacity(0.24), lineWidth: 0.7))
                     .frame(width: slot - 4, height: Theme.dockHeight - 10)
-                    .offset(x: indicatorX + 2)
-                    .animation(dragX == nil
-                               ? Animation.timingCurve(0.215, 0.61, 0.355, 1,
-                                                       duration: 0.23)
-                               : nil,
-                               value: indicatorX)
+                    .offset(x: CGFloat(tab.rawValue) * slot + 2)
+                    .animation(.spring(response: 0.34, dampingFraction: 0.78), value: tab)
 
                 HStack(spacing: 0) {
                     ForEach(IgdlTab.allCases, id: \.rawValue) { item in
-                        let active = activeIndex == item.rawValue
-                        VStack(spacing: 3) {
-                            ZStack(alignment: .topTrailing) {
-                                Image(systemName: item.icon)
-                                    .font(.system(size: 21, weight: .semibold))
-                                    .foregroundColor(active ? Theme.red
-                                                     : Self.inactive)
-                                    .scaleEffect(active ? 1.08 : 1)
-                                    .animation(Theme.quick, value: active)
-                                if item == .library && libraryBadge > 0 {
-                                    Text("\(libraryBadge)")
-                                        .font(.system(size: 10, weight: .bold))
-                                        .foregroundColor(.white)
-                                        .padding(.horizontal, 5)
-                                        .padding(.vertical, 1)
-                                        .background(Theme.redDark, in: Capsule())
-                                        .offset(x: 9, y: -5)
-                                }
+                        let active = tab == item
+                        Button {
+                            guard tab != item else { return }
+                            hapticSelection()
+                            withAnimation(.spring(response: 0.34, dampingFraction: 0.78)) {
+                                tab = item
                             }
-                            Text(item.label)
-                                .font(.system(size: 10.5,
-                                              weight: active ? .bold : .medium))
-                                .tracking(0.1)
-                                .foregroundColor(active ? Theme.red : Self.inactive)
+                        } label: {
+                            VStack(spacing: 4) {
+                                ZStack(alignment: .topTrailing) {
+                                    Image(systemName: item.icon)
+                                        .font(.system(size: 20, weight: .semibold))
+                                        .foregroundColor(active ? Theme.acid : Self.inactive)
+                                        .scaleEffect(active ? 1.08 : 1)
+                                    if item == .library && libraryBadge > 0 {
+                                        Text("\(libraryBadge)")
+                                            .font(.system(size: 9, weight: .black, design: .rounded))
+                                            .foregroundColor(.black)
+                                            .padding(.horizontal, 5)
+                                            .padding(.vertical, 2)
+                                            .background(Theme.acid, in: Capsule())
+                                            .offset(x: 10, y: -6)
+                                    }
+                                }
+                                Text(item.label)
+                                    .font(.system(size: 10, weight: active ? .black : .medium,
+                                                  design: .rounded))
+                                    .tracking(0.2)
+                                    .foregroundColor(active ? Theme.acid : Self.inactive)
+                            }
+                            .frame(width: slot, height: Theme.dockHeight - 10)
+                            .contentShape(Rectangle())
                         }
-                        .frame(width: slot, height: Theme.dockHeight - 10)
-                        .contentShape(Rectangle())
+                        .buttonStyle(PressStyle())
+                        .accessibilityLabel(item.label)
+                        .accessibilityValue(active ? "Selected" : "")
                     }
                 }
             }
             .padding(5)
-            .contentShape(Rectangle())
-            .gesture(
-                DragGesture(minimumDistance: 0)
-                    .onChanged { value in
-                        let x = value.location.x - 5
-                        let index = min(max(Int(x / slot), 0),
-                                        IgdlTab.allCases.count - 1)
-                        if hoverIndex != index {
-                            if hoverIndex != nil { hapticSelection() }
-                            hoverIndex = index
-                        }
-                        dragX = x
-                    }
-                    .onEnded { value in
-                        let x = value.location.x - 5
-                        let index = min(max(Int(x / slot), 0),
-                                        IgdlTab.allCases.count - 1)
-                        dragX = nil
-                        hoverIndex = nil
-                        if let target = IgdlTab(rawValue: index),
-                           target != tab {
-                            hapticLight()
-                            tab = target
-                        }
-                    })
         }
         .frame(height: Theme.dockHeight)
         .background { GlassBackground(radius: Theme.radiusDock) }
+        .accessibilityElement(children: .contain)
     }
 }

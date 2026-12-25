@@ -161,17 +161,19 @@ struct RemoteImage: View {
             }
         }
         .task(id: candidates.joined(separator: "|")) {
-            // Instant: anything already cached paints first frame.
+            // A changed URL represents a different media identity. Never
+            // leave the previous cell's bitmap visible while it loads.
             for url in candidates {
                 if let hit = ImageLoader.shared.cached(url, maxPixel: maxPixel) {
                     image = hit
                     return
                 }
             }
-            if let loaded = await ImageLoader.shared.load(
-                candidates, maxPixel: maxPixel) {
-                image = loaded
-            }
+            image = nil
+            let loaded = await ImageLoader.shared.load(
+                candidates, maxPixel: maxPixel)
+            guard !Task.isCancelled else { return }
+            image = loaded
         }
     }
 }

@@ -33,7 +33,7 @@ extension Engine {
 
     private func findUser(_ node: Any?, _ username: String) -> [String: Any]? {
         if let map = jDict(node) {
-            if jStr(map["username"]) == username
+            if jStr(map["username"]).lowercased() == username.lowercased()
                 && (map["id"] != nil || map["pk"] != nil) {
                 return map
             }
@@ -126,10 +126,10 @@ extension Engine {
             bio: jStr(user["biography"]))
     }
 
-    private func edgesToPosts(_ connection: [String: Any]?,
-                              reels: Bool = false) -> [GridPost] {
+    private func edgesToPosts(_ connection: [String: Any]?) -> [GridPost] {
         guard let edges = jArr(connection?["edges"]) else { return [] }
         var posts: [GridPost] = []
+        var positionByCode: [String: Int] = [:]
         for edge in edges {
             guard let edgeMap = jDict(edge) else { continue }
             var node = jDict(edgeMap["node"]) ?? [:]
@@ -141,17 +141,13 @@ extension Engine {
             if !validShortcode(code) { continue }
             let mediaType = safeInt(node["media_type"])
             let isCarousel = mediaType == 8 || jArr(node["carousel_media"]) != nil
-            // Reel = clips/igtv product type, _reel, or the reels
-            // tab itself. A feed video (media_type 2) without that
-            // metadata is a post video, not a reel.
+            // Classification must be proved by the node itself.
+            // The clips connection can include feed videos, so neither
+            // `reels == true` nor media_type == 2 is enough to call it a Reel.
             let productType = jStr(node["product_type"])
-            // The reels connection can carry picture posts
-            // (include_feed_video); a picture is never a clip.
             let isClip = !isCarousel && mediaType != 1
                 && (productType == "clips" || productType == "igtv"
-                    || (node["_reel"] as? Bool) == true
-                    || (reels && (mediaType == 2
-                        || (node["is_video"] as? Bool) == true)))
+                    || (node["_reel"] as? Bool) == true)
             let isVideo = isClip || mediaType == 2
                 || (node["is_video"] as? Bool) == true
             var direct: [MediaItem] = []
@@ -168,14 +164,20 @@ extension Engine {
                 if !b.isEmpty { return b }
                 return usable.first?.thumbUrl ?? ""
             }()
-            posts.append(GridPost(
+            let post = GridPost(
                 shortcode: code,
                 isVideo: isVideo,
                 isClip: isClip,
                 isCarousel: isCarousel,
                 thumbUrl: thumb,
                 takenAt: safeInt(node["taken_at_timestamp"] ?? node["taken_at"]),
-                directItems: usable))
+                directItems: usable)
+            if let existing = positionByCode[code] {
+                posts[existing] = posts[existing].merging(post)
+            } else {
+                positionByCode[code] = posts.count
+                posts.append(post)
+            }
         }
         return posts
     }
@@ -390,12 +392,7 @@ extension Engine {
             let replay = await postsTabPage(profile, cursor: nil)
             let replayPosts = edgesToPosts(replay)
             if !replayPosts.isEmpty {
-                var byCode: [String: GridPost] = [:]
-                for post in posts { byCode[post.shortcode] = post }
-                for post in replayPosts where byCode[post.shortcode] == nil {
-                    byCode[post.shortcode] = post
-                }
-                posts = Array(byCode.values)
+                posts = uniqueGridPosts(posts + replayPosts)
                 let replayInfo = jDict(replay?["page_info"])
                 let replayCursor = replayInfo.map {
                     jStr($0["end_cursor"])
@@ -469,10 +466,17 @@ extension Engine {
     /// Reels tab: page connection + clips connection pagination.
     func loadReels(_ info: ProfileInfo, maxPages: Int = 40) async -> [GridPost] {
         var posts: [GridPost] = []
-        var seen = Set<String>()
+        var positionByCode: [String: Int] = [:]
         func absorb(_ batch: [GridPost]) {
-            for p in batch where seen.insert(p.shortcode).inserted {
-                posts.append(p)
+            // The Clips connection may include feed videos; only nodes
+            // carrying explicit clip evidence belong in the Reels result.
+            for post in batch where post.isClip {
+                if let index = positionByCode[post.shortcode] {
+                    posts[index] = posts[index].merging(post)
+                } else {
+                    positionByCode[post.shortcode] = posts.count
+                    posts.append(post)
+                }
             }
         }
 
@@ -488,7 +492,7 @@ extension Engine {
                 if connection != nil { break }
             }
         }
-        absorb(edgesToPosts(connection, reels: true))
+        absorb(edgesToPosts(connection))
 
         var cursor = jDict(connection?["page_info"])
             .map { jStr($0["end_cursor"]) } ?? ""
@@ -553,14 +557,14 @@ extension Engine {
                     ?? findConnection(payload)
                 // A page of only already-seen reels is not progress:
                 // keep trying the next attempt instead of stopping.
-                if let found, edgesToPosts(found, reels: true)
-                    .contains(where: { !seen.contains($0.shortcode) }) {
+                if let found, edgesToPosts(found)
+                    .contains(where: { $0.isClip && positionByCode[$0.shortcode] == nil }) {
                     break
                 }
             }
             guard let found else { break }
             let before = posts.count
-            absorb(edgesToPosts(found, reels: true))
+            absorb(edgesToPosts(found))
             let pageInfo = jDict(found["page_info"])
             let next = pageInfo.map { jStr($0["end_cursor"]) } ?? ""
             // Missing has_next_page is not false: a live cursor
@@ -616,14 +620,16 @@ extension Engine {
             harvestPreloaders(page)
             let items = itemsFromHtml(page, route: "stories", hint: .stories)
             if !items.isEmpty {
-                return items.map {
+                return uniqueMediaItems(items.map {
                     $0.with(username: username, category: .stories)
-                }
+                })
             }
         }
         let items = (try? await indown(
             "https://www.instagram.com/stories/\(username)/", vt: "story")) ?? []
-        return items.map { $0.with(username: username, category: .stories) }
+        return uniqueMediaItems(items.map {
+            $0.with(username: username, category: .stories)
+        })
     }
 
     func highlightIds(_ username: String) async -> [String] {
@@ -668,6 +674,8 @@ extension Engine {
                 }
             }
         }
-        return items.map { $0.with(username: username, category: .stories) }
+        return uniqueMediaItems(items.map {
+            $0.with(username: username, category: .stories)
+        })
     }
 }
