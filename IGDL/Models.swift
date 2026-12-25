@@ -250,10 +250,13 @@ struct GridPost: Identifiable {
 /// item proves the target (mirror services stamp the target, so
 /// a proven set plus empty extras means the extras are foreign).
 func scopedToPost(_ items: [MediaItem], shortcode: String) -> [MediaItem] {
+    // A post preview is a strict ownership boundary. Unknown shortcode
+    // is not evidence that an item belongs to the requested post.
+    // Carousel children are stamped with their verified parent shortcode
+    // by collectMedia(parentCode:), and targeted mirror adapters stamp the
+    // shortcode only because their request URL is bound to that post.
     guard !shortcode.isEmpty else { return items }
-    let proven = items.filter { $0.shortcode == shortcode }
-    if !proven.isEmpty { return proven }
-    return items.filter { $0.shortcode.isEmpty }
+    return items.filter { $0.shortcode == shortcode }
 }
 
 func uniqueMediaItems(_ items: [MediaItem]) -> [MediaItem] {

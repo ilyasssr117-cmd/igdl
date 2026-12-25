@@ -189,8 +189,23 @@ struct CoreRegression {
             MediaItem(kind: .picture, url: "https://cdninstagram.com/p/a.jpg"),
             MediaItem(kind: .picture, url: "https://cdninstagram.com/p/b.jpg"),
         ]
-        expect(scopedToPost(mirrorOnly, shortcode: "TargetPost1").count == 2,
-               "Unprovenanced mirror items survive when nothing proves target")
+        expect(scopedToPost(mirrorOnly, shortcode: "TargetPost1").isEmpty,
+               "Unknown-shortcode media is rejected for a targeted post preview")
+        let postAPlusForeignB = [
+            MediaItem(kind: .picture, url: "https://cdninstagram.com/a/1.jpg",
+                      shortcode: "PostA", mediaId: "A1"),
+            MediaItem(kind: .picture, url: "https://cdninstagram.com/a/2.jpg",
+                      shortcode: "PostA", mediaId: "A2"),
+            MediaItem(kind: .picture, url: "https://cdninstagram.com/b/1.jpg",
+                      shortcode: "PostB", mediaId: "B1"),
+            MediaItem(kind: .picture, url: "https://cdninstagram.com/b/2.jpg",
+                      shortcode: "", mediaId: "B2"),
+        ]
+        let postAPreview = uniqueMediaItems(
+            scopedToPost(postAPlusForeignB, shortcode: "PostA"))
+        expect(postAPreview.count == 2
+               && postAPreview.allSatisfy { $0.shortcode == "PostA" },
+               "Regression: Post A preview keeps exactly its 2 items when Post B media is mixed in")
         expect(mixedPreview[3].with(shortcode: "TargetPost1").shortcode == "ForeignReel",
                "with(shortcode:) never restamps foreign media as the target")
         let posterStamped = uniqueMediaItems([

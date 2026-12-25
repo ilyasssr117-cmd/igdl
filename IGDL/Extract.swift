@@ -369,7 +369,10 @@ func itemsFromHtml(_ page: String, route: String = "",
         }
     }
 
-    if items.isEmpty && !reelSource {
+    // Untargeted profile/story pages may use page-wide CDN mining.
+    // For a specific post, page-wide URLs have no ownership proof:
+    // they may belong to suggested posts or neighbouring media.
+    if targetCode.isEmpty && items.isEmpty && !reelSource {
         let cleaned = cleanEscaped(page)
         var best: [String: (Int, String)] = [:]
         for m in cleaned.regexMatches("https://[^\\s\"<>]+?\\.jpg(?:\\?[^\\s\"<>]*)?") {
@@ -397,7 +400,7 @@ func itemsFromHtml(_ page: String, route: String = "",
         }
     }
 
-    if items.isEmpty && !reelSource {
+    if targetCode.isEmpty && items.isEmpty && !reelSource {
         let cleaned = cleanEscaped(page)
         if let m = cleaned.firstRegexMatch(
             "\"display_url\"\\s*:\\s*\"(https://[^\"]+)\""),

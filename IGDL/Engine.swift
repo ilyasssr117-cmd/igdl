@@ -534,8 +534,7 @@ final class Engine {
     // MARK: - Race
 
     private static let authoritative: Set<String> = [
-        "polaris_page", "graphql", "media_api", "savefrom",
-        "interapi", "indown", "snapsave",
+        "polaris_page", "graphql", "media_api",
     ]
 
     /// Race the surfaces in parallel. An authoritative surface with
@@ -564,13 +563,12 @@ final class Engine {
             ("embed_captioned", { try await self.embed(shortcode, captioned: true, hint: hint, context: context) }),
             ("media_api", { try await self.mediaApi(shortcode, hint: hint) }),
             ("embed", { try await self.embed(shortcode, captioned: false, hint: hint, context: context) }),
-            ("savefrom", { try await self.savefrom(shortcode, hint: hint) }),
-            ("interapi", { try await self.interapi(shortcode, hint: hint) }),
-            ("indown", {
-                try await self.indown("https://www.instagram.com/p/\(shortcode)/",
-                                      shortcode: shortcode, hint: hint)
-            }),
-            ("snapsave", { try await self.snapsave(shortcode, hint: hint) }),
+            // Third-party downloader pages return CDN URLs without
+            // per-item shortcode provenance. Their adapters stamp the
+            // requested shortcode onto every URL, which cannot prove
+            // ownership if a provider includes suggested media. They
+            // remain available for non-preview workflows, but are not
+            // trusted as inputs to a strict single-post preview.
         ]
         let allowed = Set(router.order(surfaces.map { $0.0 }))
         let active = surfaces.filter { allowed.contains($0.0) }
