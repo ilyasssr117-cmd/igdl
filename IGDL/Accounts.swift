@@ -96,7 +96,7 @@ final class AccountStore: ObservableObject {
                 return
             }
             guard Self.keychainSave(updated) else {
-                ToastCenter.shared.show("Could not save the account securely")
+                Task { @MainActor in ToastCenter.shared.show("Could not save the account securely") }
                 return
             }
             self.lock.lock()
@@ -112,7 +112,7 @@ final class AccountStore: ObservableObject {
             let updated = self.accounts.filter { $0.id != id }
             guard updated.count != self.accounts.count else { return }
             guard Self.keychainSave(updated) else {
-                ToastCenter.shared.show("Could not update secure account storage")
+                Task { @MainActor in ToastCenter.shared.show("Could not update secure account storage") }
                 return
             }
             self.lock.lock()
